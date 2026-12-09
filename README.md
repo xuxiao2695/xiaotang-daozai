@@ -1,25 +1,39 @@
 # 岛仔与小工具 安装包
 
-这个分支只放安装包，不含代码。源码在各仓库的 `claude/ecstatic-curie-10uz49` 分支。
+这个分支只放安装包，不含代码。
 
-## 文件
+## 两种用法，二选一
 
-- **Daozai-Setup-v0.6.75-x64.exe**：岛仔安装包，基于上游 v0.6.75（插件与插件集市、系统性能页、无线设备页、游戏全屏防误触、中英文界面等），保留本分支的小工具页（2×2 卡片）、语音输入岛上实时显示、亮度提示、Claude 提醒、常驻指示、AutoBoost 联动、远程桌面全屏时不隐藏；岛体「大小」上限提高到 200%。双击安装，覆盖旧版，保留设置。
-- **VoiceInput-win-x64.zip** / **AutoBrightness-win-x64.zip** / **DeskHub-win-x64.zip**：三个工具的新版本（需要 .NET 10 桌面运行时，和原来一样）。
+### 方案 A：官方岛仔 + 「小工具」插件（推荐先试）
+
+1. 安装 **Daozai-Setup-v0.6.75-slim-x64.exe**（精简版：上游 v0.6.75 只加了「远程桌面全屏不隐藏」和「岛体放大到 200%」）。
+   也可以直接装官方版，只是没有这两项。
+2. 更新 **DeskHub-win-x64.zip** 和 **AutoBrightness-win-x64.zip**（先在托盘退出旧版，再解压覆盖原安装目录）。VoiceInput 不用更新。
+3. 岛仔「设置 → 消息提醒 → 本机通知来源」：来源 ID 填 `xuxiao.deskhub`，名称填 `DeskHub`，点「授权来源」，打开提醒总开关和「显示通知正文」。
+   之后 Claude 等你批准／做完了、久坐坐姿提醒、专注结束、语音输入「正在听／识别中」都会推到岛上。
+4. 安装插件：把 **xuxiao.tools-1.0.0.zip** 解压到一个文件夹，岛仔「设置 → 插件 → 开发者工具 → 安装本地插件…」选里面的 `plugin.json`，然后启用。
+5. 在插件的「授权数据源」里确认地址 `http://127.0.0.1:47800/island/status`，并允许三个写入路径（专注、清除提醒、睿频）。
+   想在工具没开时点卡片启动它，再在插件设置里添加对应的 EXE。
+6. 「页面管理」里打开「小工具」状态页；在插件设置里打开「在岛上常驻显示」。
+
+和定制版的差别：语音输入没有岛上的实时波形，回到屏幕下方原来的小胶囊，岛上显示「正在听／识别中」；亮度变化、睿频切换不再在岛上闪提示，只在小工具页里显示。
+
+### 方案 B：定制版（备用）
+
+**Daozai-Setup-v0.6.75-x64.exe**：之前的完整定制版（小工具页、语音实时波形、常驻图标等直接做在岛仔里）。三个工具 zip 同样适用。
+两种岛仔可以互相覆盖安装，设置会保留；从定制版换到精简版时，页面顺序、常驻排序可能回到默认。
 
 ## 更新三个工具
 
-1. 先在托盘里退出旧版本。
-2. 把 zip 解压覆盖到原来的安装目录（例如 `%USERPROFILE%\VoiceInput`）。zip 里不含 config.json、hue.key、doubao.key、模型文件，你的设置和模型都不会被覆盖。
-3. 重新启动工具。岛仔开着时，状态会显示在岛上；岛仔没开时一切照旧。
-
-AutoBoost 不需要更新。
+先在托盘里退出旧版本，把 zip 解压覆盖到原来的安装目录（例如 `%USERPROFILE%\DeskHub`）。zip 里不含 config.json、hue.key、doubao.key 和模型文件，你的设置和模型不会被覆盖。AutoBoost 不需要更新。
 
 ## SHA256
 
 ```
+3342a939b2e3000043d069f247f8e5ea159e4497ede0782b29d7b96f860f553b  Daozai-Setup-v0.6.75-slim-x64.exe
 7f0589c46814324164401d5a864033482c6645a89774bcb256c435e8c4ba13ce  Daozai-Setup-v0.6.75-x64.exe
-c7e6dfea5d3ed4f0ccc46624f892b44fce53111d301b0f0cb73d2fcf95580dab  AutoBrightness-win-x64.zip
-f1b98d0e7a875549c59af54a06089a77d7093466de9bd1b7276330e2d913f2c0  DeskHub-win-x64.zip
+e8c89e8c266d471a7e30243a05b614ec5b0092288eb879e4b3465eb9a7a6b87b  AutoBrightness-win-x64.zip
+d43c88d976f3601de0ce6107378237d2f51419c56cf4a9392d88ba6cc21aebdc  DeskHub-win-x64.zip
 7f718fe810e326cdd5e2137082a143ca1b6d3b02f5301118b426bfc58f54c15d  VoiceInput-win-x64.zip
+1c346ef0c7f5f8cc151c5e6d96fb4fd940ff1c0df083e870cd133f0b4d1bd36e  xuxiao.tools-1.0.0.zip
 ```
