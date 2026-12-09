@@ -274,7 +274,7 @@ impl Dock {
 
 /// 岛体大小（百分比）的范围与步进。
 pub const ISLAND_SIZE_MIN: u32 = 80;
-pub const ISLAND_SIZE_MAX: u32 = 140;
+pub const ISLAND_SIZE_MAX: u32 = 200;
 pub const ISLAND_SIZE_STEP: u32 = 5;
 /// 水平位置：-100 = 最左，0 = 居中，100 = 最右（按可移动范围的百分比）。
 pub const ISLAND_OFFSET_MAX: i32 = 100;

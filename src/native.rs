@@ -60,6 +60,8 @@ impl std::fmt::Display for WindowUpdateTimings {
 static HIT: OnceLock<Mutex<Vec<(i32, i32, i32, i32)>>> = OnceLock::new();
 /// 前台窗口切到别的进程时置位，由主线程消费。
 static FG_CHANGED: AtomicBool = AtomicBool::new(false);
+// 远程桌面拿到前台时它的全屏窗口会盖住岛，下一帧把岛重新抬到最上层。
+static RAISE_OVER_FG: AtomicBool = AtomicBool::new(false);
 static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
 // 前台事件在安装钩子的 UI 线程上派发。
 thread_local! {
@@ -489,6 +491,14 @@ unsafe extern "system" fn subclass(
     // 保留框架的焦点通知；lParam=-1 禁止系统在激活时重画透明窗口的顶边。
     if msg==WM_NCACTIVATE {return DefSubclassProc(hwnd,msg,wp,LPARAM(-1));}
     if msg==WM_NCPAINT {return LRESULT(0);}
+    // 远程桌面全屏时键盘都被它抓着：点岛就把前台拿回本机（激活岛自己），
+    // 之后 Alt+Tab 切的是本机的程序，不用先把远程桌面最小化。
+    if msg == WM_MOUSEACTIVATE {
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() && fg != hwnd && crate::system::is_remote_desktop_window(fg) {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
     if msg == WM_MOUSEACTIVATE
         && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize != 0
     {
@@ -529,6 +539,9 @@ unsafe extern "system" fn on_foreground(
     if pid != 0 && pid != GetCurrentProcessId() {
         PAGE_WHEEL_TARGET.set(None);
         FG_CHANGED.store(true, Ordering::Relaxed);
+        if crate::system::is_remote_desktop_window(hwnd) {
+            RAISE_OVER_FG.store(true, Ordering::Relaxed);
+        }
         FG_CONTEXT.with_borrow(|context| {
             if let Some(ctx)=context {ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);}
         });
@@ -1403,7 +1416,7 @@ impl Window {
             None => {}
         }
         timings.region=stage_elapsed();
-        let raise=expanded && !self.expanded;
+        let raise = (expanded && !self.expanded) || RAISE_OVER_FG.swap(false, Ordering::Relaxed);
         unsafe { apply_style(self.hwnd, editing, raise) };
         if let Layering::Active(layered)=&mut self.layering {layered.sync(self.hwnd,raise);}
         let keep_layered = self.crop.bridge_visible || matches!(self.layering, Layering::Active(_));

@@ -2727,7 +2727,7 @@ impl App {
                                     if ui.add_enabled(self.settings.island_size!=100,egui::Button::new(crate::tr!("恢复默认", "Reset"))).clicked(){self.settings.island_size=100;}
                                 }).response
                             });
-                            settings_hint(ui,crate::tr!("只影响岛体，放大后文字和图标依旧清晰。", "Resize the island while keeping its text and icons sharp."));
+                            settings_hint(ui,crate::tr!("只影响岛体，放大后文字和图标依旧清晰。放大后超出屏幕宽度时，会自动收回到能完整显示的最大倍数。", "Resize the island while keeping its text and icons sharp. If the enlarged island would not fit the screen, it is scaled back to the largest size that fits."));
                         });
                         settings_label(ui,crate::tr!("岛体显示", "Island Display"));
                         settings_card(ui,|ui|{

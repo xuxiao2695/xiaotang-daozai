@@ -414,6 +414,11 @@ unsafe fn fullscreen_for_window(hwnd: HWND, last: &mut Option<FullscreenWindow>)
         *last = None;
         return None;
     }
+    // 远程桌面全屏是在用另一台电脑办公，不是游戏或视频：岛照常显示。
+    if now.is_some() && is_remote_desktop_window(hwnd) {
+        *last = None;
+        return None;
+    }
     // 附属窗口取得焦点时，沿用主窗口前台时的游戏判定，包括占满屏幕的浮层。
     if let Some(previous) = last.as_ref() {
         let owner = previous.foreground;
@@ -435,9 +440,37 @@ unsafe fn fullscreen_for_window(hwnd: HWND, last: &mut Option<FullscreenWindow>)
     None
 }
 
+/// 远程桌面客户端：Windows App / 远程桌面应用的 msrdc.exe，以及经典的 mstsc.exe。
+pub fn is_remote_desktop_exe(path:&str)->bool {
+    let name=path.rsplit(['\\','/']).next().unwrap_or(path).to_ascii_lowercase();
+    matches!(name.as_str(),"msrdc.exe"|"mstsc.exe")
+}
+
+/// 窗口是否属于远程桌面客户端。
+pub fn is_remote_desktop_window(hwnd:HWND)->bool {
+    unsafe {
+        let mut pid=0;
+        GetWindowThreadProcessId(hwnd,Some(&mut pid));
+        if pid==0 {return false;}
+        let Ok(process)=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid) else{return false};
+        let mut path=[0u16;1024];let mut length=path.len() as u32;
+        let result=QueryFullProcessImageNameW(process,PROCESS_NAME_WIN32,PWSTR(path.as_mut_ptr()),&mut length);
+        let _=CloseHandle(process);
+        result.is_ok() && is_remote_desktop_exe(&String::from_utf16_lossy(&path[..length as usize]))
+    }
+}
+
 #[cfg(test)]
 mod fullscreen_follow_tests {
     use super::*;
+
+    #[test]
+    fn remote_desktop_clients_are_recognised_by_their_executable() {
+        assert!(is_remote_desktop_exe(r"C:\Program Files\WindowsApps\MicrosoftCorporationII.Windows365\msrdc.exe"));
+        assert!(is_remote_desktop_exe(r"C:\Windows\System32\MSTSC.EXE"));
+        assert!(!is_remote_desktop_exe(r"C:\Program Files\Game\game.exe"));
+        assert!(!is_remote_desktop_exe("notmstsc.exe"));
+    }
 
     const MAX: Foreground = Foreground { hwnd: 100, pid: 7, root_owner: 100, app_window: true };
 

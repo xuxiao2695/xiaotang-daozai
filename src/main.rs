@@ -676,7 +676,16 @@ impl eframe::App for Shell {
         if self.media_fast_until.is_some_and(|until|Instant::now()>=until){self.media_fast_until=None;}
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
-        #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
+        #[cfg(windows)]
+        {
+            // 放大后整块透明画布仍要放得进所选屏幕：超出时收回到能完整显示的最大倍数。
+            let mut scale=self.app.settings.island_scale();
+            if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id) {
+                let native=ctx.pixels_per_point()/eframe::root_viewport_scale();
+                scale=daozai::display_layout::fit_zoom(scale,native,(display.bounds.right-display.bounds.left) as f32,app::CANVAS_W);
+            }
+            eframe::set_root_viewport_scale(scale);
+        }
         #[cfg(windows)]
         let foreground_changed=self.native.as_mut().is_some_and(|window|window.take_foreground_change());
         #[cfg(windows)]
