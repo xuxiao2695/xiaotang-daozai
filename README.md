@@ -25,7 +25,11 @@
 
 ## 保持远程桌面唤醒（DeskHub）
 
-DeskHub 托盘菜单「保持远程桌面唤醒」，或「小工具」插件里的「远程唤醒／停止唤醒」按钮。开启后每 4 分钟给远程桌面（Windows App、远程桌面连接）发一次 1 像素的鼠标晃动，远端不会因为空闲而锁屏或断开。只发给远程桌面窗口，不模拟真实鼠标：本机屏幕关着、锁屏、离座黑屏时照样有效，也不会把本机屏幕点亮。间隔可在 DeskHub 的 config.json 里改 `KeepRdpAwakeSeconds`。
+DeskHub 托盘菜单「保持远程桌面唤醒」，或「小工具」插件里的「远程唤醒／停止唤醒」按钮。开启后定期给远程桌面（Windows App、远程桌面连接）发一次 1 像素的鼠标晃动，远端不会因为空闲而锁屏或断开。
+
+- 间隔：托盘菜单「唤醒间隔」里选 1、2、3、4、5、10、15 分钟，默认 4 分钟。
+- 本机屏幕亮着、而你正在用某个远程桌面（它是当前窗口）时，那个远程桌面不晃，其他远程桌面照常。屏幕关了或离座黑屏时，所有远程桌面都晃。
+- 只发给远程桌面窗口，不模拟真实鼠标：本机屏幕关着、锁屏、离座黑屏时照样有效，也不会把本机屏幕点亮。
 
 ## 更新三个工具
 
@@ -37,7 +41,7 @@ DeskHub 托盘菜单「保持远程桌面唤醒」，或「小工具」插件里
 3342a939b2e3000043d069f247f8e5ea159e4497ede0782b29d7b96f860f553b  Daozai-Setup-v0.6.75-slim-x64.exe
 7f0589c46814324164401d5a864033482c6645a89774bcb256c435e8c4ba13ce  Daozai-Setup-v0.6.75-x64.exe
 e8c89e8c266d471a7e30243a05b614ec5b0092288eb879e4b3465eb9a7a6b87b  AutoBrightness-win-x64.zip
-020dbbd610eab4f8b38dcc574f43e5c3ce0a3ecceb0d63ab6b21fca3e17fdff0  DeskHub-win-x64.zip
+c56624e7b62ddc21540f771f7d076fb9328b00af8db143050cbda1b8dd966cc2  DeskHub-win-x64.zip
 7f718fe810e326cdd5e2137082a143ca1b6d3b02f5301118b426bfc58f54c15d  VoiceInput-win-x64.zip
 45dd8f74ad30a561640f447ec8fb902b24c32855fbf7e73e6c765a2ae4097301  xuxiao.tools-1.1.0.zip
 ```
