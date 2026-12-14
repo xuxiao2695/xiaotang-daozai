@@ -6,7 +6,7 @@
 
 ### 方案 A：官方岛仔 + 「小工具」插件（推荐先试）
 
-1. 安装 **Daozai-Setup-v0.6.75-slim-x64.exe**（精简版：上游 v0.6.75 只加了「远程桌面全屏不隐藏」和「岛体放大到 200%」）。
+1. 安装 **Daozai-Setup-v0.6.77-slim-x64.exe**（精简版：上游 v0.6.77 只加了「远程桌面全屏不隐藏」和「岛体放大到 200%」）。
    也可以直接装官方版，只是没有这两项。
 2. 更新 **DeskHub-win-x64.zip** 和 **AutoBrightness-win-x64.zip**（先在托盘退出旧版，再解压覆盖原安装目录）。VoiceInput 不用更新。
 3. 岛仔「设置 → 消息提醒 → 本机通知来源」：来源 ID 填 `xuxiao.deskhub`，名称填 `DeskHub`，点「授权来源」，打开提醒总开关和「显示通知正文」。
@@ -20,7 +20,7 @@
 
 ### 方案 B：定制版（备用）
 
-**Daozai-Setup-v0.6.75-x64.exe**：之前的完整定制版（小工具页、语音实时波形、常驻图标等直接做在岛仔里）。三个工具 zip 同样适用。
+**Daozai-Setup-v0.6.75-x64.exe**：之前的完整定制版（停在 v0.6.75，不再跟随上游更新）（小工具页、语音实时波形、常驻图标等直接做在岛仔里）。三个工具 zip 同样适用。
 两种岛仔可以互相覆盖安装，设置会保留；从定制版换到精简版时，页面顺序、常驻排序可能回到默认。
 
 ## 保持远程桌面唤醒（DeskHub）
@@ -38,8 +38,8 @@ DeskHub 托盘菜单「保持远程桌面唤醒」，或「小工具」插件里
 ## SHA256
 
 ```
-3342a939b2e3000043d069f247f8e5ea159e4497ede0782b29d7b96f860f553b  Daozai-Setup-v0.6.75-slim-x64.exe
 7f0589c46814324164401d5a864033482c6645a89774bcb256c435e8c4ba13ce  Daozai-Setup-v0.6.75-x64.exe
+4499abf6fae139adae0be7e7bf23a71791db95136255e31e35502a9141ba2575  Daozai-Setup-v0.6.77-slim-x64.exe
 e8c89e8c266d471a7e30243a05b614ec5b0092288eb879e4b3465eb9a7a6b87b  AutoBrightness-win-x64.zip
 c56624e7b62ddc21540f771f7d076fb9328b00af8db143050cbda1b8dd966cc2  DeskHub-win-x64.zip
 7f718fe810e326cdd5e2137082a143ca1b6d3b02f5301118b426bfc58f54c15d  VoiceInput-win-x64.zip
