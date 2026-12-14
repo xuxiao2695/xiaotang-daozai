@@ -11,8 +11,8 @@
 2. 更新 **DeskHub-win-x64.zip** 和 **AutoBrightness-win-x64.zip**（先在托盘退出旧版，再解压覆盖原安装目录）。VoiceInput 不用更新。
 3. 岛仔「设置 → 消息提醒 → 本机通知来源」：来源 ID 填 `xuxiao.deskhub`，名称填 `DeskHub`，点「授权来源」，打开提醒总开关和「显示通知正文」。
    之后 Claude 等你批准／做完了、久坐坐姿提醒、专注结束、语音输入「正在听／识别中」都会推到岛上。
-4. 安装插件：把 **xuxiao.tools-1.0.0.zip** 解压到一个文件夹，岛仔「设置 → 插件 → 开发者工具 → 安装本地插件…」选里面的 `plugin.json`，然后启用。
-5. 在插件的「授权数据源」里确认地址 `http://127.0.0.1:47800/island/status`，并允许三个写入路径（专注、清除提醒、睿频）。
+4. 安装插件：把 **xuxiao.tools-1.1.0.zip** 解压到一个文件夹，岛仔「设置 → 插件 → 开发者工具 → 安装本地插件…」选里面的 `plugin.json`，然后启用。
+5. 在插件的「授权数据源」里确认地址 `http://127.0.0.1:47800/island/status`，并允许四个写入路径（专注、清除提醒、睿频、远程桌面唤醒）。从插件 1.0.0 升级时要重新授权一次。
    想在工具没开时点卡片启动它，再在插件设置里添加对应的 EXE。
 6. 「页面管理」里打开「小工具」状态页；在插件设置里打开「在岛上常驻显示」。
 
@@ -22,6 +22,10 @@
 
 **Daozai-Setup-v0.6.75-x64.exe**：之前的完整定制版（小工具页、语音实时波形、常驻图标等直接做在岛仔里）。三个工具 zip 同样适用。
 两种岛仔可以互相覆盖安装，设置会保留；从定制版换到精简版时，页面顺序、常驻排序可能回到默认。
+
+## 保持远程桌面唤醒（DeskHub）
+
+DeskHub 托盘菜单「保持远程桌面唤醒」，或「小工具」插件里的「远程唤醒／停止唤醒」按钮。开启后每 4 分钟给远程桌面（Windows App、远程桌面连接）发一次 1 像素的鼠标晃动，远端不会因为空闲而锁屏或断开。只发给远程桌面窗口，不模拟真实鼠标：本机屏幕关着、锁屏、离座黑屏时照样有效，也不会把本机屏幕点亮。间隔可在 DeskHub 的 config.json 里改 `KeepRdpAwakeSeconds`。
 
 ## 更新三个工具
 
@@ -33,7 +37,7 @@
 3342a939b2e3000043d069f247f8e5ea159e4497ede0782b29d7b96f860f553b  Daozai-Setup-v0.6.75-slim-x64.exe
 7f0589c46814324164401d5a864033482c6645a89774bcb256c435e8c4ba13ce  Daozai-Setup-v0.6.75-x64.exe
 e8c89e8c266d471a7e30243a05b614ec5b0092288eb879e4b3465eb9a7a6b87b  AutoBrightness-win-x64.zip
-d43c88d976f3601de0ce6107378237d2f51419c56cf4a9392d88ba6cc21aebdc  DeskHub-win-x64.zip
+020dbbd610eab4f8b38dcc574f43e5c3ce0a3ecceb0d63ab6b21fca3e17fdff0  DeskHub-win-x64.zip
 7f718fe810e326cdd5e2137082a143ca1b6d3b02f5301118b426bfc58f54c15d  VoiceInput-win-x64.zip
-1c346ef0c7f5f8cc151c5e6d96fb4fd940ff1c0df083e870cd133f0b4d1bd36e  xuxiao.tools-1.0.0.zip
+45dd8f74ad30a561640f447ec8fb902b24c32855fbf7e73e6c765a2ae4097301  xuxiao.tools-1.1.0.zip
 ```
