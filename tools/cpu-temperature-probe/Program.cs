@@ -75,6 +75,18 @@ static List<Reading> ReadPackages(IHardware[] cpus)
     return readings;
 }
 
+static (float Temperature, float Power) SampleCpu(IHardware[] cpus, bool paused)
+{
+    // 暂停期间只更新心跳，避免恢复时读到暂停前的温度和功耗。
+    if (paused) return (float.NaN, float.NaN);
+    var readings = ReadPackages(cpus);
+    float temperature = readings.Max(r => r.Celsius) ?? float.NaN;
+    float power = readings.Count > 0 && readings.Count == cpus.Length && readings.All(r => r.PackageWatts.HasValue)
+        ? readings.Sum(r => r.PackageWatts.GetValueOrDefault())
+        : float.NaN;
+    return (temperature, power);
+}
+
 static int Serve(int parentPid, Computer computer, IHardware[] cpus)
 {
     using var parent = Process.GetProcessById(parentPid);
@@ -96,11 +108,8 @@ static int Serve(int parentPid, Computer computer, IHardware[] cpus)
     view.Write(4, 1u);
     do
     {
-        var readings = ReadPackages(cpus);
-        float temperature = readings.Max(r => r.Celsius) ?? float.NaN;
-        float power = readings.Count == cpus.Length && readings.All(r => r.PackageWatts.HasValue)
-            ? readings.Sum(r => r.PackageWatts.GetValueOrDefault())
-            : float.NaN;
+        bool paused = SensorPaused(parentPid);
+        var (temperature, power) = SampleCpu(cpus, paused);
         view.Write(0, ++sequence);
         Thread.MemoryBarrier();
         view.Write(8, Environment.TickCount64);
@@ -108,12 +117,12 @@ static int Serve(int parentPid, Computer computer, IHardware[] cpus)
         view.Write(20, power);
         Thread.MemoryBarrier();
         view.Write(0, ++sequence);
-        if (gpuInterval++ % 2 == 0)
+        if (paused || gpuInterval++ % 2 == 0)
         {
             GpuReading amd = default, intel = default;
             try
             {
-                bool requested = GpuPowerRequested(parentPid);
+                bool requested = !paused && GpuPowerRequested(parentPid);
                 if (computer.IsGpuEnabled != requested)
                     computer.IsGpuEnabled = requested;
                 if (requested)
@@ -143,6 +152,14 @@ static int Serve(int parentPid, Computer computer, IHardware[] cpus)
         }
     } while (!parent.WaitForExit(1000));
     return 0;
+}
+
+static bool SensorPaused(int parentPid)
+{
+    if (!EventWaitHandle.TryOpenExisting($@"Local\Daozai.SensorPaused.{parentPid}", out var pause))
+        return false;
+    using (pause)
+        return pause.WaitOne(0);
 }
 
 static bool GpuPowerRequested(int parentPid)
@@ -243,6 +260,11 @@ static Reading? Select(string cpu, IEnumerable<(string Name, float? Value)> sens
 
 static int SelfTest()
 {
+    using (var pause = new EventWaitHandle(true, EventResetMode.ManualReset, $@"Local\Daozai.SensorPaused.{Environment.ProcessId}"))
+        if (!SensorPaused(Environment.ProcessId)) return 1;
+    if (SensorPaused(Environment.ProcessId)) return 1;
+    var paused = SampleCpu([], true);
+    if (!float.IsNaN(paused.Temperature) || !float.IsNaN(paused.Power)) return 1;
     Check("Intel", [("CPU Core #1", 82), ("CPU Package", 64)], new("Intel", "CPU Package", 64));
     Check("AMD", [("Core (Tctl)", 85), ("Core (Tdie)", 63), ("Core (Tctl/Tdie)", 72)], new("AMD", "Core (Tdie)", 63));
     Check("AMD paired", [("Core (Tdie)", null), ("Core (Tctl/Tdie)", 55)], new("AMD paired", "Core (Tctl/Tdie)", 55));

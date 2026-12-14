@@ -362,6 +362,104 @@ impl App {
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
     }
+    #[cfg(windows)]
+    pub(crate) fn mcp_settings(&mut self, ui: &mut egui::Ui) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Client {
+            WorkBuddy,
+            Qoder,
+            Codex,
+            Generic,
+        }
+
+        settings_label(ui, crate::tr!("MCP 接入", "MCP setup"));
+        settings_card(ui, |ui| {
+            let id = ui.make_persistent_id("mcp-client");
+            let mut client = ui.data(|data| data.get_temp::<Client>(id)).unwrap_or(Client::Codex);
+            settings_control_row_right(ui, crate::tr!("客户端", "Client"), |ui| {
+                let clients = [
+                    (Client::WorkBuddy, "WorkBuddy"),
+                    (Client::Qoder, "Qoder"),
+                    (Client::Codex, "Codex"),
+                    (Client::Generic, crate::tr!("通用 JSON", "Generic JSON")),
+                ];
+                if settings_segmented(ui, &mut client, &clients, 73.0) {
+                    ui.data_mut(|data| data.insert_temp(id, client));
+                }
+            });
+            ui.add_space(4.0);
+            let config = crate::mcp::client_config(client == Client::Codex);
+            let mut preview = config.trim_end();
+            let rows = preview.lines().count();
+            ui.add(egui::TextEdit::multiline(&mut preview)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(f32::INFINITY)
+                .desired_rows(rows));
+            ui.separator();
+            ui.label(egui::RichText::new(crate::tr!("接入后可以这样问 AI", "Try asking the AI")).strong());
+            ui.label(crate::tr!(
+                "写入待办 · “把会议纪要里的行动项加到岛仔待办”",
+                "Add tasks · “Add the action items from these meeting notes to Daozai”"
+            ));
+            ui.label(crate::tr!(
+                "到点提醒 · “明天下午 3 点提醒我交周报”",
+                "Scheduled reminders · “Remind me to send the weekly report tomorrow at 3 PM”"
+            ));
+            ui.label(crate::tr!(
+                "查询日程 · “查一下岛仔里今天有哪些日程”",
+                "Calendar · “What’s on my Daozai calendar today?”"
+            ));
+            ui.label(crate::tr!(
+                "专注计时 · “开始 25 分钟专注”或“暂停计时”",
+                "Focus timer · “Start a 25-minute focus session” or “Pause the timer”"
+            ));
+            let enabled = self.settings.mcp.enabled();
+            ui.horizontal_wrapped(|ui| {
+                let copy = if enabled {
+                    crate::tr!("复制配置", "Copy configuration")
+                } else {
+                    crate::tr!("启用并复制配置", "Enable and copy configuration")
+                };
+                if ui.button(copy).clicked() {
+                    if !enabled {
+                        self.settings.mcp = crate::mcp::Permissions::ALL;
+                    }
+                    ui.ctx().copy_text(config);
+                    self.say(crate::tr!("已复制 MCP 配置", "MCP configuration copied"));
+                }
+                if enabled && ui.button(crate::tr!("停用服务", "Disable service")).clicked() {
+                    self.settings.mcp = Default::default();
+                }
+            });
+            settings_hint(ui, match client {
+                Client::WorkBuddy => crate::tr!(
+                    "在 WorkBuddy 的「插件 → MCP 服务器 → 配置 MCP」中添加 daozai，使用时保持岛仔运行。",
+                    "Add daozai under WorkBuddy’s Plugins → MCP Servers → Configure MCP. Keep Daozai running."
+                ),
+                Client::Qoder => crate::tr!(
+                    "在 Qoder IDE 的「设置 → MCP → 我的服务」中添加 daozai，使用时保持岛仔运行。",
+                    "Add daozai under Qoder IDE’s Settings → MCP → My Servers. Keep Daozai running."
+                ),
+                Client::Codex => crate::tr!(
+                    "把配置加到 Codex 的 config.toml，使用时保持岛仔运行。",
+                    "Add this to Codex’s config.toml. Keep Daozai running while you use it."
+                ),
+                Client::Generic => crate::tr!(
+                    "把配置加到本机客户端的 MCP 设置，使用时保持岛仔运行。",
+                    "Add this to your local client’s MCP settings. Keep Daozai running while you use it."
+                ),
+            });
+            if self.settings.mcp.enabled() {
+                ui.separator();
+                egui::CollapsingHeader::new(crate::tr!("工具权限", "Tool permissions")).show(ui, |ui| {
+                    ui.checkbox(&mut self.settings.mcp.todo_write, crate::tr!("添加待办和提醒", "Add tasks and reminders"));
+                    ui.checkbox(&mut self.settings.mcp.calendar_read, crate::tr!("查询日程", "Read calendar events"));
+                    ui.checkbox(&mut self.settings.mcp.focus_control, crate::tr!("控制专注计时", "Control the focus timer"));
+                });
+            }
+        });
+    }
+
     pub(crate) fn phase_secs(&self, phase: Phase) -> f32 {
         (match phase {
             Phase::Focus => self.settings.focus_minutes,
@@ -823,7 +921,13 @@ impl App {
         } else {
             let is_sit=a.health()==Some(HealthReminder::Sit);let is_water=a.health()==Some(HealthReminder::Water);let is_focus=a.page==1;let is_power=a.title=="电量偏低";
             notice_icon(&nc,22.0,22.0,a);
-            let max=if is_water||is_sit{125.0}else{195.0};
+            // 到期提醒只保存了标题。同名待办无法区分时，通过列表逐条定位。
+            let image=if a.page==crate::app::TODO_PAGE && a.title=="待办到时间了" {
+                let mut same=self.todos.items.iter().filter(|task|task.text==a.body);
+                same.next().filter(|task|same.next().is_none() && (task.reminded || task.reminded_on.is_some()))
+                    .and_then(|task|task.source_image.as_ref())
+            }else{None};
+            let max=if is_water||is_sit||image.is_some(){125.0}else{195.0};
             nc.centered_text(43.0,14.0,&nc.fit(a.display_title(),11.0,W::Semibold,max),11.0,W::Semibold,theme::WHITE,H::Left);
             nc.centered_text(43.0,30.0,&nc.fit(&a.display_body(),10.5,W::Regular,max),10.5,W::Regular,theme::GRAY,H::Left);
             if is_sit {
@@ -833,6 +937,13 @@ impl App {
                 if notice_button(&nc,181.0,12.0,62.0,crate::tr!("知道了", "Got it"),"water-confirm-read"){self.confirm_health_reminder(HealthReminder::Water);}
                 if notice_button(&nc,250.0,12.0,68.0,crate::tr!("喝一口", "Log Drink"),"water-confirm"){self.notice=None;self.drink_water();}
             }else{
+                if let Some(path)=image {
+                    if notice_button(&nc,176.0,12.0,75.0,crate::tr!("定位原图", "Find image"),"todo-image"){
+                        _cmds.push(Cmd::Reveal(path.clone()));
+                        self.notice=None;
+                        return;
+                    }
+                }
                 let label=if is_focus{crate::tr!("开始", "Start")}else if is_power{crate::tr!("知道了", "Got it")}else{crate::tr!("查看", "View")};
                 if notice_button(&nc,257.0,12.0,60.0,label,"notice-action"){
                     self.notice=None;if is_power{return;}if is_focus{
@@ -1029,6 +1140,11 @@ mod tests {
             assert_eq!(matches.len(), 1, "页面 {tab} 必须且只能属于一个分组");
             assert_eq!(matches[0].0, *expected);
         }
+        assert_eq!(settings_tab_title(SETTINGS_TAB_TIME_ISLAND), "时光岛");
+        assert_eq!(settings_tab_module(SETTINGS_TAB_TIME_ISLAND), Some(crate::app::TIME_ISLAND_PAGE));
+        let egui::ImageSource::Bytes{bytes,..}=settings_page_icon(crate::app::TIME_ISLAND_PAGE) else {panic!()};
+        let image=egui_extras::image::load_svg_bytes(&bytes).unwrap();
+        assert!(image.pixels.iter().any(|p|p.a()>0));
     }
 
     #[test]
@@ -1085,12 +1201,17 @@ mod tests {
     }
 }
 
-pub(crate) struct TaskDraft {index:usize,original:String,text:String,due:String,error:String,focused:bool,reminder_only:bool,pub(crate) repeat:u8,pub(crate) picker:crate::task_picker::ReminderPicker}
+pub(crate) struct TaskDraft {index:Option<usize>,source_image:Option<std::path::PathBuf>,original:String,text:String,due:String,error:String,focused:bool,reminder_only:bool,pub(crate) repeat:u8,pub(crate) picker:crate::task_picker::ReminderPicker}
 impl App {
+    #[cfg(windows)]
+    pub(crate) fn review_shelf_task(&mut self,text:String,due:Option<String>,source_image:Option<std::path::PathBuf>){
+        let picker=crate::task_picker::ReminderPicker::new(due.as_deref());
+        self.show_page(4);
+        self.task_dialog=Some(TaskDraft{index:None,source_image,original:String::new(),text,due:due.unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:0,picker});
+    }
     pub(crate) fn open_task_dialog(&mut self,index:usize){
-        self.todo_choosing=false;
         if let Some(task)=self.todos.items.get(index){
-            let draft=TaskDraft{index,original:task.text.clone(),text:task.text.clone(),due:task.due.clone().unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:task.repeat,picker:crate::task_picker::ReminderPicker::new(task.due.as_deref())};
+            let draft=TaskDraft{index:Some(index),source_image:None,original:task.text.clone(),text:task.text.clone(),due:task.due.clone().unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:task.repeat,picker:crate::task_picker::ReminderPicker::new(task.due.as_deref())};
             self.show_page(4);self.task_dialog=Some(draft);
         }
     }
@@ -1101,7 +1222,8 @@ impl App {
     pub(crate) fn draw_task_editor(&mut self,c:&Card){
         if self.task_dialog.as_ref().is_some_and(|draft|draft.picker.open){self.draw_task_reminder(c);return;}
         let reminder_only=self.task_dialog.as_ref().is_some_and(|d|d.reminder_only);
-        c.text(15.0,25.0,if reminder_only{crate::tr!("设置提醒", "Set Reminder")}else{crate::tr!("编辑待办", "Edit Task")},size::TITLE,W::Bold,theme::WHITE,H::Left);
+        let new_task=self.task_dialog.as_ref().is_some_and(|d|d.index.is_none());
+        c.text(15.0,25.0,if new_task{crate::tr!("确认新待办", "Review Task")}else if reminder_only{crate::tr!("设置提醒", "Set Reminder")}else{crate::tr!("编辑待办", "Edit Task")},size::TITLE,W::Bold,theme::WHITE,H::Left);
         c.text(43.0,48.0,if reminder_only{crate::tr!("待办", "Task")}else{crate::tr!("内容", "Task")},10.5,W::Regular,theme::GRAY,H::Left);
         c.fill(91.0,33.0,275.0,20.0,6.0,theme::CARD);
         if let Some(d)=self.task_dialog.as_ref().filter(|d|d.reminder_only){
@@ -1121,11 +1243,11 @@ impl App {
         }
         if let Some(d)=&self.task_dialog {
             let summary=if d.repeat!=0{crate::model::repeat_label(d.repeat)}else{crate::tr!("只做一次", "Once").into()};
-            let hint=if d.error.is_empty(){summary.as_str()}else{&d.error};
+            let hint=if !d.error.is_empty(){&d.error}else if d.source_image.is_some(){crate::tr!("保存后可右键待办定位原图", "Right-click task for image")}else{summary.as_str()};
             c.text(43.0,117.0,&c.fit(hint,10.5,W::Regular,if reminder_only{140.0}else{154.0}),10.5,if d.error.is_empty(){W::Regular}else{W::Semibold},if d.error.is_empty(){theme::GRAY}else{theme::RED},H::Left);
         }
         if reminder_only {
-            let has_reminder=self.task_dialog.as_ref().and_then(|d|self.todos.items.get(d.index)).is_some_and(|task|task.due.is_some());
+            let has_reminder=self.task_dialog.as_ref().is_some_and(|d|!d.due.is_empty());
             let skip=if has_reminder{crate::tr!("取消提醒", "Clear Alert")}else if repeat!=0{crate::tr!("只设重复", "Repeat Only")}else{crate::tr!("暂不提醒", "Skip")};
             if setting_button(c,188.0,104.0,88.0,skip,false,"task-reminder-skip"){
                 if let Some(d)=self.task_dialog.as_mut(){d.due.clear();}
@@ -1161,7 +1283,7 @@ impl App {
     fn draw_task_reminder(&mut self,c:&Card){
         use crate::task_picker::PickerAction;
         let Some(d)=self.task_dialog.as_mut().filter(|d|d.picker.open) else{return};
-        let has_reminder=self.todos.items.get(d.index).is_some_and(|task|task.due.is_some());
+        let has_reminder=!d.due.is_empty();
         let title=crate::tr!("待办", "Task");
         let title_end=if crate::locale::is_english(){15.0+c.text_w(title,size::TITLE,W::Bold)+5.0}else{44.0};
         c.text(15.0,25.0,title,size::TITLE,W::Bold,theme::WHITE,H::Left);
@@ -1188,12 +1310,27 @@ impl App {
         let due=if d.due.trim().is_empty(){Some(None)}else{parse_due(&d.due,&self.today).map(Some)};
         if d.text.trim().is_empty(){d.error=crate::tr!("请填写任务内容", "Enter a task.").into();}
         else if due.is_none(){d.error=crate::tr!("时间格式应为 18:30 或完整日期时间", "Use 18:30 or a full date and time.").into();}
-        else if self.todos.items.get(d.index).is_none_or(|t|t.text!=d.original){d.error=crate::tr!("任务已变化，请取消后重新打开", "This task changed. Close and reopen it.").into();}
-        else{
-            let item=&mut self.todos.items[d.index];
+        else if let Some(index)=d.index{
+            let Some(item)=self.todos.items.get_mut(index).filter(|t|t.text==d.original) else{
+                d.error=crate::tr!("任务已变化，请取消后重新打开", "This task changed. Close and reopen it.").into();
+                self.task_dialog=Some(d);
+                return;
+            };
             if item.repeat!=d.repeat{item.done_on=None;}
             item.text=d.text.trim().into();item.due=due.unwrap();item.reminded=false;item.reminded_on=None;item.repeat=d.repeat;
             self.todos.save();self.say(crate::tr!("待办已保存", "Task saved"));return;
+        }else{
+            self.todos.items.insert(0,crate::model::TodoItem{
+                due:due.unwrap(),repeat:d.repeat,source_image:d.source_image.clone(),..crate::model::TodoItem::new(d.text.trim())
+            });
+            if self.todos.try_save().is_ok(){
+                self.todo_first=0;
+                self.todo_pop.vel+=6.0;
+                self.say(crate::tr!("已添加待办", "Task added"));
+                return;
+            }
+            self.todos.items.remove(0);
+            d.error=crate::tr!("保存失败，请重试", "Could not save. Try again.").into();
         }
         self.task_dialog=Some(d);
     }
@@ -1589,6 +1726,7 @@ fn settings_page_icon(page:usize)->egui::ImageSource<'static>{
         CALENDAR_PAGE=>("calendar",include_bytes!("../assets/settings-icons/system/calendar.svg")),
         PERFORMANCE_PAGE=>("performance",include_bytes!("../assets/settings-icons/system/performance.svg")),
         BLUETOOTH_PAGE=>("wireless",include_bytes!("../assets/device-icons/bluetooth-linear.svg")),
+        TIME_ISLAND_PAGE=>("time-island",include_bytes!("../assets/settings-icons/system/time-island.svg")),
         _=>("weather",include_bytes!("../assets/settings-icons/system/weather.svg")),
     };
     egui::ImageSource::Bytes{uri:format!("bytes://settings-header-{name}.svg").into(),bytes:bytes.into()}
@@ -1602,7 +1740,7 @@ fn paint_wireless_settings_icon(ui:&egui::Ui,rect:egui::Rect,icon:egui::ImageSou
 /// 设置分页对应的功能模块（页面序号）；通用、外观、位置、消息提醒、关于、页面管理不属于任何模块。
 pub(crate) fn settings_tab_module(tab:usize)->Option<usize>{
     use crate::app::*;
-    match tab {1=>Some(MUSIC_PAGE),2=>Some(FOCUS_PAGE),3=>Some(WATER_PAGE),4=>Some(TODO_PAGE),5=>Some(SHELF_PAGE),7=>Some(MAIL_PAGE),8=>Some(CALENDAR_PAGE),11=>Some(QUOTA_PAGE),12=>Some(WEATHER_PAGE),15=>Some(PERFORMANCE_PAGE),SETTINGS_TAB_WIRELESS=>Some(BLUETOOTH_PAGE),_=>None}
+    match tab {1=>Some(MUSIC_PAGE),2=>Some(FOCUS_PAGE),3=>Some(WATER_PAGE),4=>Some(TODO_PAGE),5=>Some(SHELF_PAGE),7=>Some(MAIL_PAGE),8=>Some(CALENDAR_PAGE),11=>Some(QUOTA_PAGE),12=>Some(WEATHER_PAGE),15=>Some(PERFORMANCE_PAGE),SETTINGS_TAB_WIRELESS=>Some(BLUETOOTH_PAGE),SETTINGS_TAB_TIME_ISLAND=>Some(TIME_ISLAND_PAGE),_=>None}
 }
 
 pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
@@ -1749,9 +1887,9 @@ pub(crate) fn settings_control_row(ui:&mut egui::Ui,title:&str,label_width:f32,c
         content
     }).inner
 }
-fn wechat_shortcut_control(ui: &mut egui::Ui, value: &mut String) {
-    use crate::model::WechatWakeShortcut;
-    ui.push_id("wechat-shortcut-control", |ui| {
+fn shortcut_control(ui: &mut egui::Ui, value: &mut String, example: &str, clear_label: Option<&str>) {
+    use crate::model::KeyCombination;
+    ui.push_id(example, |ui| {
         let state_id = ui.id().with("recorder");
         let manual_id = ui.id().with("manual");
         let active = ui.data(|d| d.get_temp::<egui::Id>(state_id));
@@ -1776,9 +1914,8 @@ fn wechat_shortcut_control(ui: &mut egui::Ui, value: &mut String) {
                 button = button.stroke(ui.visuals().selection.stroke);
             }
             let r = ui.add(button);
-            if !value.is_empty() {
-                clear = ui.small_button("×")
-                    .on_hover_text(crate::tr!("清除微信组合键", "Clear WeChat shortcut")).clicked();
+            if let Some(label) = clear_label.filter(|_| !value.is_empty()) {
+                clear = ui.small_button("×").on_hover_text(label).clicked();
             }
             r
         });
@@ -1802,7 +1939,7 @@ fn wechat_shortcut_control(ui: &mut egui::Ui, value: &mut String) {
                     if modifiers.shift { parts.push("Shift"); }
                     parts.push(key_name);
                     let candidate = parts.join("+");
-                    if key == egui::Key::Escape || (!modifiers.mac_cmd && WechatWakeShortcut::parse(&candidate).is_some()) {
+                    if key == egui::Key::Escape || (!modifiers.mac_cmd && KeyCombination::parse(&candidate).is_some()) {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
                         if key != egui::Key::Escape { *value = candidate; }
                         stop = true;
@@ -1836,7 +1973,7 @@ fn wechat_shortcut_control(ui: &mut egui::Ui, value: &mut String) {
                 }
                 if manual {
                     ui.add(egui::TextEdit::singleline(value).desired_width(124.0).char_limit(48)
-                        .hint_text("Ctrl+Alt+W"));
+                        .hint_text(example));
                 }
                 r
             }).inner
@@ -1925,10 +2062,11 @@ pub(crate) const SETTINGS_TAB_WIRELESS: usize = 16;
 pub(crate) const SETTINGS_TAB_PLUGINS: usize = 17;
 #[cfg(feature="sdk-js")]
 pub(crate) const SETTINGS_TAB_PLUGIN_DETAIL: usize = 18;
+pub(crate) const SETTINGS_TAB_TIME_ISLAND: usize = 19;
 /// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与置物（4、5）各合成一页；
 /// 插件和关于固定在左下角，上方一条细线和功能页分开。
 /// 第四列是这一项之前的分组标题。
-fn settings_groups()->[(&'static str,usize,usize,&'static str);15 + cfg!(feature="sdk-js") as usize] {
+fn settings_groups()->[(&'static str,usize,usize,&'static str);16 + cfg!(feature="sdk-js") as usize] {
     [
         (crate::tr!("通用", "General"),0,0,crate::tr!("岛仔", "Daozai")),
         (crate::tr!("外观", "Appearance"),SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""),
@@ -1942,6 +2080,7 @@ fn settings_groups()->[(&'static str,usize,usize,&'static str);15 + cfg!(feature
         (crate::tr!("日程", "Calendar"),8,8,""),
         (crate::tr!("AI 额度", "AI Usage"),11,11,""),
         (crate::tr!("天气", "Weather"),12,12,""),
+        (crate::tr!("时光岛", "Time Isle"),SETTINGS_TAB_TIME_ISLAND,SETTINGS_TAB_TIME_ISLAND,""),
         (crate::tr!("系统性能", "Performance"),15,15,""),
         (crate::tr!("无线设备", "Wireless Devices"),SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
         #[cfg(feature="sdk-js")]
@@ -2053,7 +2192,196 @@ fn settings_plugin_icon(
     }
 }
 
+fn calendar_account_inputs(ui: &mut egui::Ui, form: &mut crate::app::CalendarForm, tasks_only: bool) -> bool {
+    let ctx = &ui.ctx().clone();
+    let mut pasted = false;
+    ui.add_space(7.0);
+    ui.horizontal_top(|ui|{
+        ui.allocate_ui_with_layout(egui::vec2(50.0,18.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_size(egui::vec2(50.0,18.0));ui.label(egui::RichText::new(crate::tr!("服务器", "Server")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));});
+        if form.provider.custom_server(){
+            ui.add_sized([ui.available_width(),22.0],egui::TextEdit::singleline(&mut form.server).vertical_align(egui::Align::Center)
+                .hint_text(egui::RichText::new(form.provider.server_hint()).color(settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)))));
+        }else{
+            ui.add(egui::Label::new(egui::RichText::new(form.provider.server()).size(12.0).color(settings_color(ctx,Color32::from_gray(205),Color32::from_gray(55)))).wrap());
+        }
+    });
+    settings_label(ui,crate::tr!("连接账号", "Connect Account"));
+    ui.scope(|ui|{
+        ui.visuals_mut().extreme_bg_color=settings_color(ctx,Color32::from_rgb(25,25,28),Color32::from_rgb(244,246,249));
+        let input_width=(ui.available_width()-50.0-48.0-2.0*ui.spacing().item_spacing.x).max(80.0);
+        ui.horizontal(|ui|{
+            ui.allocate_ui_with_layout(egui::vec2(50.0,30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_size(egui::vec2(50.0,30.0));ui.label(egui::RichText::new(crate::tr!("用户名", "Username")).size(13.0).color(settings_color(ctx,Color32::from_gray(210),Color32::from_gray(55))));});
+            let user=ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut form.username).vertical_align(egui::Align::Center)
+                .hint_text(egui::RichText::new(crate::tr!("输入用户名或粘贴账号信息", "Enter a username or paste account details")).color(settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)))));
+            if user.changed(){
+                if let Some((u,p))=crate::calendar::parse_paste(&form.username){
+                    form.username=u;
+                    form.password=p;
+                    pasted = true;
+                }
+            }
+        });
+        ui.add_space(5.0);
+        ui.horizontal(|ui|{
+            ui.allocate_ui_with_layout(egui::vec2(50.0,30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_size(egui::vec2(50.0,30.0));ui.label(egui::RichText::new(crate::tr!("密码", "Password")).size(13.0).color(settings_color(ctx,Color32::from_gray(210),Color32::from_gray(55))));});
+            ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut form.password).vertical_align(egui::Align::Center)
+                .password(!form.show).hint_text(egui::RichText::new(crate::tr!("输入平台生成的密码", "Enter the password generated by your provider")).color(settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)))));
+            if ui.add_sized([48.0,30.0],egui::Button::new(if form.show{crate::tr!("隐藏", "Hide")}else{crate::tr!("显示", "Show")})).clicked(){form.show=!form.show;}
+        });
+    });
+    ui.add_space(7.0);
+    let guide=if form.guide_open{crate::tr!("如何获取用户名和密码？（点击收起）", "How do I get my username and password? ▴")}else{crate::tr!("如何获取用户名和密码？", "How do I get my username and password?")};
+    if ui.link(egui::RichText::new(guide).color(settings_color(ctx,Color32::from_rgb(120,185,245),Color32::from_rgb(26,100,177)))).clicked(){form.guide_open=!form.guide_open;}
+    if form.guide_open{
+        ui.add_space(4.0);
+        let mut steps = form.provider.guide();
+        if tasks_only && form.provider == crate::calendar::Provider::Custom {
+            steps[2] = crate::tr!("岛仔会查找账号里支持同步的待办清单", "Daozai looks for task lists that can sync");
+        }
+        for(i,step)in steps.iter().enumerate(){
+            ui.label(egui::RichText::new(format!("{}. {}",i+1,step)).size(12.0).color(settings_color(ctx,Color32::from_gray(200),Color32::from_gray(55))));
+        }
+    }
+    pasted
+}
+
+fn calendar_connection_input(form: &crate::app::CalendarForm) -> Result<crate::calendar::Config, String> {
+    let server = if form.provider.custom_server() {
+        Some(crate::calendar::normalize_server(&form.server).ok_or_else(|| crate::tr!(
+            "请填写以 https:// 开头的 CalDAV 服务器地址",
+            "Enter a CalDAV server URL starting with https://."
+        ).to_owned())?)
+    } else { None };
+    let username = form.username.trim();
+    if username.is_empty() {
+        return Err(crate::tr!("请先填用户名", "Enter a username.").into());
+    }
+    if form.password.is_empty() {
+        return Err(crate::tr!("请先填密码", "Enter a password.").into());
+    }
+    Ok(crate::calendar::Config { provider: form.provider, username: username.to_owned(), href: None, server })
+}
+
+fn calendar_test_button(ui: &mut egui::Ui, busy: bool) -> bool {
+    let ctx = &ui.ctx().clone();
+    let label = if busy { crate::tr!("正在测试连接…", "Testing connection…") } else { crate::tr!("测试并保存", "Test and Save") };
+    let button = egui::Button::new(egui::RichText::new(label).size(13.0).strong().color(Color32::WHITE))
+        .fill(if busy { settings_color(ctx, Color32::from_rgb(70,70,76), Color32::from_rgb(213,219,227)) } else { Color32::from_rgb(45,105,165) })
+        .corner_radius(7.0);
+    ui.add_enabled_ui(!busy, |ui| ui.add_sized([130.0,32.0],button)).inner.clicked()
+}
+
 impl App {
+    fn task_calendar_settings(&mut self, ui: &mut egui::Ui) {
+        use crate::calendar::Provider;
+        let ctx = ui.ctx().clone();
+        let dedicated = self.task_calendar_is_dedicated();
+        let has_accounts = self.task_calendar_accounts().next().is_some();
+        let busy = self.task_calendar_testing();
+        settings_label(ui, crate::tr!("CalDAV 待办", "CalDAV Tasks"));
+        settings_card(ui, |ui| {
+            setting_row(ui, crate::tr!("同步待办", "Sync Tasks"),
+                crate::tr!("读取远端待办，在岛上标记为「只读」", "Show remote tasks on the island as read only"),
+                &mut self.settings.calendar_read_tasks);
+            ui.add_enabled_ui(self.settings.calendar_read_tasks && has_accounts, |ui| {
+                setting_row(ui, crate::tr!("自动同步待办", "Auto Sync Tasks"),
+                    crate::tr!("每 5 分钟更新一次，也可立即同步", "Refresh every 5 minutes, with manual sync available"),
+                    &mut self.settings.calendar_tasks_auto_sync);
+            });
+            ui.separator();
+            if has_accounts {
+                let source = if dedicated { crate::tr!("待办专用账号", "Task-only Account") }
+                    else { crate::tr!("复用已连接的日历账号", "Use Connected Calendar Accounts") };
+                ui.label(source);
+                for config in self.task_calendar_accounts() {
+                    let provider = config.provider.label();
+                    let user = &config.username;
+                    let label = crate::tr!("{provider} · {user}", "{provider} · {user}";);
+                    let state = self.task_calendar.feed(config);
+                    let status = if !self.settings.calendar_read_tasks {
+                        label
+                    } else if let Some(batch) = state.and_then(|state| state.batch.as_ref()) {
+                        let count = batch.tasks.len();
+                        let issue = state.filter(|state| !state.error.is_empty()).map_or(batch.warning.as_str(), |state| state.error.as_str());
+                        if issue.is_empty() { crate::tr!("{label} · 已读取 {count} 条待办", "{label} · {count} tasks read";) }
+                        else { crate::tr!("{label} · 已读取 {count} 条待办 · {issue}", "{label} · {count} tasks read · {issue}";) }
+                    } else if let Some(error) = state.map(|state| state.error.as_str()).filter(|error| !error.is_empty()) {
+                        crate::tr!("{label} · {error}", "{label} · {error}";)
+                    } else {
+                        crate::tr!("{label} · 正在读取待办…", "{label} · Reading tasks…";)
+                    };
+                    settings_hint(ui, &status);
+                }
+            } else {
+                settings_hint(ui, crate::tr!("连接 CalDAV 后即可同步待办", "Connect a CalDAV account to sync tasks"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let connect = if dedicated { crate::tr!("更换待办账号", "Change Task Account") }
+                    else { crate::tr!("连接待办专用账号", "Connect Task-only Account") };
+                if ui.add_enabled(!busy, egui::Button::new(connect)).clicked() {
+                    self.open_task_calendar_form();
+                }
+                if has_accounts && ui.add_enabled(self.settings.calendar_read_tasks,
+                    egui::Button::new(crate::tr!("立即同步", "Sync Now"))).clicked()
+                {
+                    self.pending.push(Cmd::TaskCalendarSync);
+                }
+                if dedicated && ui.add_enabled(!busy, egui::Button::new(crate::tr!("断开待办账号", "Disconnect Task Account"))).clicked() {
+                    self.disconnect_task_calendar();
+                }
+            });
+            if !self.task_calendar.form.open && !self.task_calendar.note.is_empty() {
+                settings_hint(ui, &self.task_calendar.note);
+            }
+        });
+        if !self.task_calendar.form.open { return; }
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("settings-task-caldav-add"))
+            .frame(settings_modal_frame(&ctx)).backdrop_color(Color32::from_black_alpha(110))
+            .show(&ctx, |ui| {
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                settings_apply_style(ui);
+                close = settings_modal_title(ui, crate::tr!("连接待办 CalDAV", "Connect CalDAV Tasks"));
+                let mut provider = self.task_calendar.form.provider;
+                ui.add_enabled_ui(!busy, |ui| {
+                    if settings_segmented(ui, &mut provider, &[
+                        (Provider::Custom, Provider::Custom.label()),
+                        (Provider::ICloud, Provider::ICloud.label()),
+                        (Provider::Feishu, Provider::Feishu.label()),
+                        (Provider::DingTalk, Provider::DingTalk.label()),
+                    ], 104.0) {
+                        let form = &mut self.task_calendar.form;
+                        form.provider = provider;
+                        form.server.clear();
+                        form.username.clear();
+                        form.password.clear();
+                        form.show = false;
+                    }
+                    if calendar_account_inputs(ui, &mut self.task_calendar.form, true) {
+                        self.task_calendar.note = crate::tr!("已从粘贴内容中填入用户名和密码", "Filled in the username and password from the pasted text").into();
+                        self.task_calendar.note_error = false;
+                    }
+                });
+                ui.add_space(9.0);
+                if calendar_test_button(ui, busy) {
+                    match calendar_connection_input(&self.task_calendar.form) {
+                        Ok(config) => self.test_task_calendar(config, self.task_calendar.form.password.clone()),
+                        Err(error) => { self.task_calendar.note = error; self.task_calendar.note_error = true; }
+                    }
+                }
+                settings_hint(ui, crate::tr!("连接成功后，密码存入 Windows 凭据管理器。此账号仅用于待办。",
+                    "The password is saved in Windows Credential Manager after connecting. This account is used for tasks."));
+                if !self.task_calendar.note.is_empty() {
+                    let color = if self.task_calendar.note_error {
+                        settings_color(&ctx, Color32::from_rgb(255,125,125), Color32::from_rgb(184,34,34))
+                    } else { settings_color(&ctx, Color32::from_gray(210), Color32::from_gray(55)) };
+                    ui.add(egui::Label::new(egui::RichText::new(&self.task_calendar.note).color(color)).wrap());
+                }
+            });
+        if close || modal.should_close() { self.close_task_calendar_form(); }
+    }
+
     fn settings_group_visible(&self,start:usize,end:usize)->bool{
         (start..=end).any(|tab|settings_tab_module(tab).is_none_or(|page|!self.settings.hidden_settings_pages[page]))
     }
@@ -2073,6 +2401,7 @@ impl App {
             6=>egui::include_image!("../assets/settings-icons/system/notifications.svg"),
             15=>egui::include_image!("../assets/settings-icons/system/performance.svg"),
             12=>egui::include_image!("../assets/settings-icons/system/weather.svg"),
+            SETTINGS_TAB_TIME_ISLAND=>egui::include_image!("../assets/settings-icons/system/time-island.svg"),
             7=>egui::include_image!("../assets/settings-icons/system/mail.svg"),
             8=>egui::include_image!("../assets/settings-icons/system/calendar.svg"),
             SETTINGS_TAB_APPEARANCE=>egui::include_image!("../assets/settings-icons/system/appearance.svg"),
@@ -2132,18 +2461,15 @@ impl App {
                     ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(36.0,36.0)));
                 }
                 ui.add_space(4.0);
-                ui.vertical(|ui|{
-                    if crate::locale::is_english() {
-                        ui.set_max_width((ui.available_width()-108.0).max(112.0));
-                    }
-                    ui.spacing_mut().item_spacing.y=2.0;
-                    ui.label(egui::RichText::new(self.navigation_page_name(page)).size(15.0).strong().color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
-                    ui.label(egui::RichText::new(description).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
-                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     // 每个功能卡片同一个位置：开着时「打开」跳到岛上对应页面，关着时「开启」。
                     if on {open=ui.button(crate::tr!("打开", "Open")).on_hover_text(crate::tr!("在岛上打开「{}」", "Open {} on the island"; self.navigation_page_name(page))).clicked();extra(self,ui);} else {enable=ui.button(crate::tr!("开启", "Enable")).clicked();}
                     settings_state_chip(ui,on);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min),|ui|{
+                        ui.spacing_mut().item_spacing.y=2.0;
+                        ui.label(egui::RichText::new(self.navigation_page_name(page)).size(15.0).strong().color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
+                        ui.add(egui::Label::new(egui::RichText::new(description).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90)))).wrap());
+                    });
                 });
             });
             if !on {
@@ -2158,11 +2484,18 @@ impl App {
         }
         self.module_on(page)
     }
+    pub fn settings_viewport_id() -> egui::ViewportId {
+        egui::ViewportId::from_hash_of("daozai-settings")
+    }
+
     pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:impl Into<crate::model::AutostartState>){
         let autostart=autostart.into();
         // 设置弹窗独立于页面的灰显区域。模块关掉后撤下弹窗，避免继续操作。
         if !self.module_on(crate::app::MAIL_PAGE) {self.mail.form.open=false;}
         if !self.module_on(crate::app::CALENDAR_PAGE) {self.calendar.form.dismiss_add_dialog();}
+        if self.task_calendar.form.open && (!self.settings_open || self.settings_tab != 4 || !self.module_on(crate::app::TODO_PAGE)) {
+            self.close_task_calendar_form();
+        }
         if !self.module_on(crate::app::QUOTA_PAGE)&&self.quota.connect_open {self.quota_close_connection();}
         if !self.settings_open{
             if self.window_layout().close(){release_support_images(ctx);}
@@ -2172,7 +2505,7 @@ impl App {
         self.updates.poll(ctx);
         self.updates.dialog_ui(ctx);
         if !self.settings_open{return;}
-        let id=egui::ViewportId::from_hash_of("daozai-settings");
+        let id=Self::settings_viewport_id();
         let focus_requested=std::mem::take(&mut self.settings_focus_requested);
         let opening=self.window_layout().open();
         ctx.show_viewport_immediate(id,egui::ViewportBuilder::default().with_title(crate::tr!("岛仔设置", "Daozai Settings")).with_icon(theme::app_icon()).with_inner_size([690.0,560.0]).with_min_inner_size([600.0,450.0]).with_visible(false).with_active(false).with_window_level(egui::WindowLevel::Normal),|ctx,_|{
@@ -2196,7 +2529,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            if ctx.input(|i|i.viewport().close_requested()){self.settings_open=false;self.quota_close_connection();self.calendar.form.dismiss_add_dialog();}
+            if ctx.input(|i|i.viewport().close_requested()){self.settings_open=false;self.quota_close_connection();self.calendar.form.dismiss_add_dialog();self.close_task_calendar_form();}
             let before=format!("{:?}",self.settings);
             #[cfg(all(windows, feature="sdk-js"))]
             ctx.request_repaint_after(self.plugins.poll_market_listings());
@@ -2354,6 +2687,10 @@ impl App {
                     #[cfg(feature="sdk-js")]
                     if let Some((id, _)) = plugin {
                         self.plugins.standalone_settings(ui, id);
+                        #[cfg(windows)]
+                        if id == crate::christmas_desktop::PLUGIN_ID {
+                            self.christmas_settings(ui);
+                        }
                         return;
                     }
                     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
@@ -2399,6 +2736,47 @@ impl App {
                         ui.add_space(4.0);
                         ui.add_enabled_ui(on,|ui|self.weather_settings(ui));
                     }
+                    SETTINGS_TAB_TIME_ISLAND=>{
+                        use crate::app::{TIME_ISLAND_PAGE, WEATHER_PAGE, CALENDAR_PAGE, TODO_PAGE, PAGE_SETTINGS_TABS};
+                        let on=self.settings_feature_header(ui,TIME_ISLAND_PAGE,crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans"),|_,_|{});
+                        settings_label(ui,crate::tr!("关联功能", "Connected features"));
+                        ui.add_enabled_ui(on,|ui|settings_card(ui,|ui|{
+                            for (page,description) in [
+                                (WEATHER_PAGE,crate::tr!("显示逐小时预报，关闭后仍有昼夜风景", "Show hourly forecasts. Day and night scenery stays visible when off.")),
+                                (CALENDAR_PAGE,crate::tr!("查看未来 24 小时的日程，含全天安排", "See events in the next 24 hours, including all-day events")),
+                                (TODO_PAGE,crate::tr!("查看未完成的待办，含未设提醒的事项", "See unfinished tasks, including those without reminders")),
+                            ] {
+                                if page!=WEATHER_PAGE {settings_separator(ui);}
+                                ui.horizontal(|ui|{
+                                    let text_width=ui.available_width()-140.0;
+                                    setting_row_text(ui,self.navigation_page_name(page),description,text_width);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                        if ui.button(crate::tr!("设置 ›", "Settings ›")).clicked(){self.settings_tab=PAGE_SETTINGS_TABS[page];}
+                                        settings_state_chip(ui,self.module_on(page));
+                                    });
+                                });
+                            }
+                            settings_hint(ui,crate::tr!("有多项安排时，点击岛上的日程或待办可展开列表。", "When several plans are available, click the event or task to see the list."));
+                            settings_separator(ui);
+                            let mut shortcut=self.settings.time_island_shortcut;
+                            let hidden=crate::tr!("隐藏", "Hide");
+                            let selected=match shortcut {
+                                Some(page) if !self.module_on(page)=>crate::tr!("{}（已关闭）", "{} (Off)";self.navigation_page_name(page)),
+                                Some(page)=>self.navigation_page_name(page).to_owned(),
+                                None=>hidden.to_owned(),
+                            };
+                            settings_control_row(ui,crate::tr!("快捷入口", "Shortcut"),SETTINGS_LABEL_W,|ui|{
+                                egui::ComboBox::from_id_salt("time-island-shortcut").width(170.0).selected_text(selected).show_ui(ui,|ui|{
+                                    ui.selectable_value(&mut shortcut,None,hidden);
+                                    for page in self.shortcut_pages() {
+                                        ui.selectable_value(&mut shortcut,Some(page),self.navigation_page_name(page));
+                                    }
+                                }).response
+                            });
+                            self.settings.time_island_shortcut=shortcut;
+                            settings_hint(ui,crate::tr!("选择时光岛底部的快捷入口。所选页面关闭后，入口自动隐藏。", "Choose a shortcut for the bottom of Time Isle. It hides when the selected page is off."));
+                        }));
+                    }
                     11=>{
                         let on=self.settings_feature_header(ui,crate::app::QUOTA_PAGE,crate::tr!("每 3 分钟自动更新剩余额度", "Refresh remaining usage every 3 minutes"),|_,_|{});
                         ui.add_space(4.0);
@@ -2443,7 +2821,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels")];
+                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans")];
                             settings_hint(ui,crate::tr!("拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -2575,6 +2953,40 @@ impl App {
                             });
                         }
                         #[cfg(windows)]
+                        {
+                            settings_label(ui, crate::tr!("快捷键", "Shortcuts"));
+                            settings_card(ui, |ui| {
+                                let enabled = self.settings.island_hotkey_enabled;
+                                let mut requested = enabled;
+                                setting_row(ui, crate::tr!("呼出岛仔", "Open Daozai"),
+                                    crate::tr!("鼠标进入岛仔后，移开自动收起。", "After the pointer enters Daozai, moving it away collapses the island."),
+                                    &mut requested);
+                                let draft_id = ui.id().with("island-hotkey-draft");
+                                let mut key = ui.data(|data| data.get_temp::<String>(draft_id))
+                                    .unwrap_or_else(|| self.settings.island_hotkey.clone());
+                                shortcut_control(ui, &mut key, crate::model::DEFAULT_ISLAND_HOTKEY, None);
+                                if key.trim() == self.settings.island_hotkey {
+                                    ui.data_mut(|data| data.remove::<String>(draft_id));
+                                } else {
+                                    ui.data_mut(|data| data.insert_temp(draft_id, key.clone()));
+                                }
+                                let valid = crate::model::KeyCombination::parse_island(key.trim()).is_some();
+                                let apply = key.trim() != self.settings.island_hotkey
+                                    && ui.add_enabled(valid, egui::Button::new(crate::tr!("应用组合键", "Apply shortcut"))).clicked();
+                                if !valid {
+                                    settings_hint(ui, crate::tr!("请输入有效的组合键，例如 Ctrl+Shift+F11。", "Enter a valid shortcut such as Ctrl+Shift+F11."));
+                                }
+                                if self.island_hotkey_error {
+                                    settings_hint(ui, crate::tr!("这组快捷键无法注册，可能已被其他应用占用。", "Could not register the shortcut. Another app may already use it."));
+                                }
+                                if apply || requested != enabled {
+                                    let key = if apply { key.trim().into() } else { self.settings.island_hotkey.clone() };
+                                    self.pending.push(Cmd::SetIslandHotkey { enabled: requested, key });
+                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                }
+                            });
+                        }
+                        #[cfg(windows)]
                         settings_card(ui, |ui| {
                             setting_row(ui, crate::tr!("鼠标穿透", "Mouse click-through"),
                                 crate::tr!("开启后，按住下方快捷键再点击，可操作岛仔下方的应用。", "Enable to hold the key below and click through to the app behind Daozai."),
@@ -2665,7 +3077,21 @@ impl App {
                                     .color(settings_color(ctx, Color32::from_rgb(238,181,91), Color32::from_rgb(139,88,12)))).wrap());
                             }
                         });
+                        settings_card(ui, |ui| {
+                            use crate::model::ExpandSpeed;
+                            settings_control_row_right(ui, crate::tr!("展开速度", "Expansion speed"), |ui| {
+                                let speeds = [
+                                    (ExpandSpeed::Fast, crate::tr!("快速", "Fast")),
+                                    (ExpandSpeed::Standard, crate::tr!("标准", "Standard")),
+                                    (ExpandSpeed::Gentle, crate::tr!("舒缓", "Gentle")),
+                                ];
+                                settings_segmented(ui, &mut self.settings.expand_speed, &speeds, 64.0);
+                            });
+                            settings_hint(ui, crate::tr!("调整悬停等待和展开动画，自动避让时也生效。", "Adjust the hover delay and expansion animation, including during auto-avoid."));
+                        });
                         self.avoidance.settings(ui,&mut self.settings);
+                        #[cfg(windows)]
+                        self.mcp_settings(ui);
                         ui.add_space(8.0);
                         settings_card(ui,|ui|{
                             settings_advanced(ui,"settings-general-advanced",|ui|{
@@ -2676,7 +3102,10 @@ impl App {
                                 if !self.settings.render_compat_reason.is_empty() {settings_hint(ui,&self.settings.render_compat_reason);}
                             });
                             // 待重启的提示不折叠，收起「高级」也能看到。
-                            if self.settings.render_compat!=self.render_compat_running {
+                            let needs_restart = self.settings.render_compat != self.render_compat_running;
+                            #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
+                            let needs_restart = needs_restart && self.effective_skin() != crate::model::Skin::GlassLens;
+                            if needs_restart {
                                 ui.horizontal(|ui|{
                                     ui.label(egui::RichText::new(crate::tr!("兼容渲染重启岛仔后生效", "Restart Daozai to apply compatibility rendering.")).size(12.0).color(Color32::from_rgb(230,150,40)));
                                     if ui.button(crate::tr!("立即重启", "Restart Now")).clicked(){self.pending.push(Cmd::RestartApp);}
@@ -2688,6 +3117,8 @@ impl App {
                         settings_label(ui,crate::tr!("岛体外观", "Island Appearance"));
                         settings_card(ui,|ui|{
                             use crate::model::{self as model,Skin};
+                            #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
+                            let was_lens = self.effective_skin() == Skin::GlassLens;
                             #[cfg(feature="sdk-js")]
                             let plugin_picker=self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Skin,Some(&mut self.settings.skin));
                             #[cfg(not(feature="sdk-js"))]
@@ -2696,8 +3127,22 @@ impl App {
                                 let skins:Vec<(Skin,&str)>=Skin::ALL.iter().map(|s|(*s,s.label())).collect();
                                 settings_control_row_right(ui,crate::tr!("皮肤", "Skin"),|ui|{settings_segmented(ui,&mut self.settings.skin,&skins,64.0);});
                             }
-                            settings_hint(ui,self.effective_skin().description());
-                            if self.effective_skin().is_glass() {
+                            let skin = self.effective_skin();
+                            settings_hint(ui,skin.description());
+                            #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
+                            {
+                                let lens = skin == Skin::GlassLens;
+                                if lens != was_lens {
+                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                }
+                                if lens {
+                                    settings_hint(ui,crate::tr!(
+                                        "折射使用 Direct3D 12，切换时可能重启岛仔。生效时岛仔会从截图和录屏中隐藏。",
+                                        "Refraction uses Direct3D 12 and may restart Daozai. Daozai is hidden from screenshots and recordings while refraction is active."
+                                    ));
+                                }
+                            }
+                            if skin.is_glass() {
                                 let mut blur=self.settings.glass_blur;
                                 setting_row(ui,crate::tr!("背景模糊", "Background Blur"),crate::tr!("需开启系统“透明效果”；关闭后改为烟熏半透明", "Requires Windows transparency effects. When off, the background is translucent."),&mut blur);
                                 self.settings.glass_blur=blur;
@@ -2738,6 +3183,7 @@ impl App {
                             let mut pet=self.settings.pet;
                             setting_row(ui,crate::tr!("岛仔吉祥物", "Daozai Mascot"),crate::tr!("收起时常驻，播放音乐时一起唱歌", "Show the mascot when collapsed and animate it during music playback"),&mut pet);
                             if pet!=self.settings.pet {self.set_pet(pet);}
+                            if crate::app::test_scenes_enabled() {crate::pet::preview::settings(ui);}
                             #[cfg(feature="sdk-js")]
                             {
                                 use crate::sdk_spike::local::appearance_assets::Kind;
@@ -2904,7 +3350,7 @@ impl App {
                     }
                     4=>{
                         let on=self.settings_feature_header(ui,crate::app::TODO_PAGE,crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),|_,_|{});
-                        let _=on;
+                        ui.add_enabled_ui(on, |ui| self.task_calendar_settings(ui));
                         #[cfg(feature="sdk-js")] self.plugins.settings(ui,"tasks",on);
                         ui.add_space(12.0);
                         let on=self.settings_feature_header(ui,crate::app::SHELF_PAGE,crate::tr!("临时收纳文件与剪贴板", "Temporary file shelf and clipboard"),|_,_|{});
@@ -2916,6 +3362,8 @@ impl App {
                                 settings_hint(ui,&crate::tr!("本机保存最近 {} 条；密码管理器标记为敏感的内容不会记录。", "Keep the last {} entries on this PC. Items marked as sensitive by password managers are skipped.";crate::clipboard::MAX_RECENT));
                                 if ui.button(crate::tr!("打开剪贴板", "Open Clipboard")).clicked(){self.settings_open=false;self.shelf_tab=1;self.show_page(3);}
                             });
+                            #[cfg(windows)]
+                            settings_card(ui,|ui| self.shelf_api_settings(ui));
                         });
                     }
                     6=>{
@@ -2955,7 +3403,7 @@ impl App {
                             ui.add_enabled_ui(master,|ui|{
                                 setting_row(ui,crate::tr!("微信", "WeChat"),crate::tr!("根据任务栏闪动提醒，不读取联系人或聊天正文", "Detects taskbar flashes without reading contacts or messages"),&mut self.settings.wechat_notifications);
                                 if self.settings.wechat_notifications {
-                                    use crate::model::{WechatWakeMethod,WechatWakeShortcut};
+                                    use crate::model::{WechatWakeMethod,KeyCombination};
                                     ui.horizontal(|ui|{ui.add_space(22.0);ui.vertical(|ui|{
                                         setting_row(ui,crate::tr!("托盘一键唤起", "Open from the Tray"),crate::tr!("微信缩在托盘时，点提醒直接唤起微信", "Click an alert to open WeChat when it is in the system tray"),&mut self.settings.wechat_tray_open);
                                         if !self.settings.wechat_tray_open {return;}
@@ -2970,9 +3418,10 @@ impl App {
                                             WechatWakeMethod::Shortcut=>crate::tr!("适合微信单开且缩进托盘。点击提醒时模拟一次按键，未能唤起时改用系统托盘。", "Use with one WeChat account in the tray. Clicking an alert tries the shortcut first, then the system tray."),
                                         });
                                         if self.settings.wechat_wake_method==WechatWakeMethod::Shortcut {
-                                            wechat_shortcut_control(ui, &mut self.settings.wechat_wake_shortcut);
+                                            shortcut_control(ui, &mut self.settings.wechat_wake_shortcut, "Ctrl+Alt+W",
+                                                Some(crate::tr!("清除微信组合键", "Clear WeChat shortcut")));
                                             settings_hint(ui,crate::tr!("先在岛仔录入组合键，再到微信「设置 → 快捷键」，把「显示/隐藏窗口」设成同一组键。如果微信已占用这组键，请在岛仔点「手动输入」。", "Record the shortcut in Daozai first, then set the same keys for Show/Hide Window in WeChat Settings → Shortcuts. If WeChat already uses those keys, choose Enter manually in Daozai."));
-                                            if !self.settings.wechat_wake_shortcut.trim().is_empty() && WechatWakeShortcut::parse(&self.settings.wechat_wake_shortcut).is_none() {
+                                            if !self.settings.wechat_wake_shortcut.trim().is_empty() && KeyCombination::parse(&self.settings.wechat_wake_shortcut).is_none() {
                                                 ui.add(egui::Label::new(egui::RichText::new(crate::tr!("当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字、空格或 F1–F12。", "Using the system tray. Use Ctrl, Alt, or Shift with a letter, number, Space, or F1–F12.")).size(11.5).color(Color32::from_rgb(230,150,40))).wrap());
                                             }
                                         }
@@ -3317,72 +3766,22 @@ impl App {
                                     });
                                 }
                             });
-                            ui.add_space(7.0);
-                            ui.horizontal_top(|ui|{
-                                ui.allocate_ui_with_layout(egui::vec2(50.0,18.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_size(egui::vec2(50.0,18.0));ui.label(egui::RichText::new(crate::tr!("服务器", "Server")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));});
-                                if self.calendar.form.provider.custom_server(){
-                                    ui.add_sized([ui.available_width(),22.0],egui::TextEdit::singleline(&mut self.calendar.form.server).vertical_align(egui::Align::Center)
-                                        .hint_text(egui::RichText::new(self.calendar.form.provider.server_hint()).color(settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)))));
-                                }else{
-                                    ui.add(egui::Label::new(egui::RichText::new(self.calendar.form.provider.server()).size(12.0).color(settings_color(ctx,Color32::from_gray(205),Color32::from_gray(55)))).wrap());
-                                }
-                            });
-                            settings_label(ui,crate::tr!("连接账号", "Connect Account"));
-                            ui.scope(|ui|{
-                                ui.visuals_mut().extreme_bg_color=settings_color(ctx,Color32::from_rgb(25,25,28),Color32::from_rgb(244,246,249));
-                            let input_width=(ui.available_width()-50.0-48.0-2.0*ui.spacing().item_spacing.x).max(80.0);
-                                ui.horizontal(|ui|{
-                                    ui.allocate_ui_with_layout(egui::vec2(50.0,30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_size(egui::vec2(50.0,30.0));ui.label(egui::RichText::new(crate::tr!("用户名", "Username")).size(13.0).color(settings_color(ctx,Color32::from_gray(210),Color32::from_gray(55))));});
-                                    let user=ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.calendar.form.username).vertical_align(egui::Align::Center)
-                                        .hint_text(egui::RichText::new(crate::tr!("输入用户名或粘贴账号信息", "Enter a username or paste account details")).color(settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)))));
-                                    if user.changed(){
-                                        let pasted=self.calendar.form.username.clone();
-                                        if let Some((u,p))=crate::calendar::parse_paste(&pasted){
-                                            self.calendar.form.username=u;
-                                            self.calendar.form.password=p;
-                                            self.calendar.note=crate::tr!("已从粘贴内容中填入用户名和密码", "Filled in the username and password from the pasted text").into();
-                                            self.calendar.note_error=false;
-                                        }
-                                    }
-                                });
-                                ui.add_space(5.0);
-                                ui.horizontal(|ui|{
-                                    ui.allocate_ui_with_layout(egui::vec2(50.0,30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_size(egui::vec2(50.0,30.0));ui.label(egui::RichText::new(crate::tr!("密码", "Password")).size(13.0).color(settings_color(ctx,Color32::from_gray(210),Color32::from_gray(55))));});
-                                    ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.calendar.form.password).vertical_align(egui::Align::Center)
-                                        .password(!self.calendar.form.show).hint_text(egui::RichText::new(crate::tr!("输入平台生成的密码", "Enter the password generated by your provider")).color(settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)))));
-                                    if ui.add_sized([48.0,30.0],egui::Button::new(if self.calendar.form.show{crate::tr!("隐藏", "Hide")}else{crate::tr!("显示", "Show")})).clicked(){self.calendar.form.show=!self.calendar.form.show;}
-                                });
-                            });
-                            ui.add_space(7.0);
-                            let guide=if self.calendar.form.guide_open{crate::tr!("如何获取用户名和密码？（点击收起）", "How do I get my username and password? ▴")}else{crate::tr!("如何获取用户名和密码？", "How do I get my username and password?")};
-                            if ui.link(egui::RichText::new(guide).color(settings_color(ctx,Color32::from_rgb(120,185,245),Color32::from_rgb(26,100,177)))).clicked(){self.calendar.form.guide_open=!self.calendar.form.guide_open;}
-                            if self.calendar.form.guide_open{
-                                ui.add_space(4.0);
-                                for(i,step)in self.calendar.form.provider.guide().iter().enumerate(){
-                                    ui.label(egui::RichText::new(format!("{}. {}",i+1,step)).size(12.0).color(settings_color(ctx,Color32::from_gray(200),Color32::from_gray(55))));
-                                }
+                            if calendar_account_inputs(ui, &mut self.calendar.form, false) {
+                                self.calendar.note=crate::tr!("已从粘贴内容中填入用户名和密码", "Filled in the username and password from the pasted text").into();
+                                self.calendar.note_error=false;
                             }
                             ui.add_space(9.0);
-                            let busy=self.calendar.testing;
-                            let label=if busy{crate::tr!("正在测试连接…", "Testing connection…")}else{crate::tr!("测试并保存", "Test and Save")};
-                            let btn=egui::Button::new(egui::RichText::new(label).size(13.0).strong().color(Color32::WHITE))
-                                .fill(if busy{settings_color(ctx,Color32::from_rgb(70,70,76),Color32::from_rgb(213,219,227))}else{Color32::from_rgb(45,105,165)})
-                                .corner_radius(7.0);
-                            if ui.add_enabled_ui(!busy,|ui|ui.add_sized([130.0,32.0],btn)).inner.clicked(){
-                                let user=self.calendar.form.username.trim().to_string();
-                                let custom=self.calendar.form.provider.custom_server();
-                                let server=crate::calendar::normalize_server(&self.calendar.form.server);
-                                if custom && server.is_none(){self.calendar.note=crate::tr!("请填写以 https:// 开头的 CalDAV 服务器地址", "Enter a CalDAV server URL starting with https://.").into();self.calendar.note_error=true;}
-                                else if user.is_empty(){self.calendar.note=crate::tr!("请先填用户名", "Enter a username.").into();self.calendar.note_error=true;}
-                                else if self.calendar.form.password.is_empty(){self.calendar.note=crate::tr!("请先填密码", "Enter a password.").into();self.calendar.note_error=true;}
-                                else{
-                                    let cfg=crate::calendar::Config{provider:self.calendar.form.provider,username:user,href:None,server:if custom{server}else{None}};
-                                    self.calendar.testing=true;
-                                    self.calendar.form.close_after_save=true;
-                                    self.calendar.test_password=self.calendar.form.password.clone();
-                                    self.calendar.note=crate::tr!("正在连接日历…", "Connecting to calendar…").into();
-                                    self.calendar.note_error=false;
-                                    self.pending.push(Cmd::CalendarTest(cfg,self.calendar.form.password.clone()));
+                            if calendar_test_button(ui, self.calendar.testing) {
+                                match calendar_connection_input(&self.calendar.form) {
+                                    Ok(config) => {
+                                        self.calendar.testing = true;
+                                        self.calendar.form.close_after_save = true;
+                                        self.calendar.test_password = self.calendar.form.password.clone();
+                                        self.calendar.note = crate::tr!("正在连接日历…", "Connecting to calendar…").into();
+                                        self.calendar.note_error = false;
+                                        self.pending.push(Cmd::CalendarTest(config, self.calendar.form.password.clone()));
+                                    }
+                                    Err(error) => { self.calendar.note = error; self.calendar.note_error = true; }
                                 }
                             }
                             ui.add_space(5.0);

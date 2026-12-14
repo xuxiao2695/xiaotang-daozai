@@ -47,6 +47,22 @@ pub struct AirPodsBattery {
     pub headset:Option<BatteryReading>,
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum XboxBattery {Unknown,Critical,Low,Medium,High,Full}
+impl XboxBattery {
+    pub(crate) fn segments(self)->u8 {self as u8}
+    pub(crate) fn label(self)->&'static str {
+        match self {
+            Self::Unknown=>crate::tr!("未上报电量", "Battery unknown"),
+            Self::Critical=>crate::tr!("即将耗尽", "Battery critical"),
+            Self::Low=>crate::tr!("电量低", "Low battery"),
+            Self::Medium=>crate::tr!("电量中等", "Medium battery"),
+            Self::High=>crate::tr!("电量较高", "High battery"),
+            Self::Full=>crate::tr!("电量充足", "Battery full"),
+        }
+    }
+}
+
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Device {
     pub id:String,
@@ -56,13 +72,14 @@ pub struct Device {
     /// 增强包识别的外设图标；接收器身份仍由 kind 保留。
     pub(crate) receiver_icon_kind:Option<DeviceKind>,
     pub reading:Option<BatteryReading>,
+    pub(crate) xbox_battery:Option<XboxBattery>,
     pub charging_only:Option<(bool,Instant)>,
     pub connected:bool,
     pub airpods_supported:bool,
     pub airpods:Option<AirPodsBattery>,
 }
 impl Default for Device {
-    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,receiver_icon_kind:None,reading:None,charging_only:None,connected:true,airpods_supported:false,airpods:None}}
+    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,receiver_icon_kind:None,reading:None,xbox_battery:None,charging_only:None,connected:true,airpods_supported:false,airpods:None}}
 }
 impl Device {
     pub(crate) fn icon_kind(&self)->DeviceKind {

@@ -198,6 +198,8 @@ struct Manifest {
     capabilities: Vec<String>,
     data_version: u32,
     permissions: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    source_file_optional: bool,
     #[cfg(windows)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     write_sources: Vec<source_write::WriteSource>,
@@ -265,6 +267,7 @@ fn default_refresh() -> u32 {
     60
 }
 type Values = BTreeMap<String, String>;
+const CHRISTMAS_PLUGIN: &str = "daozai.christmas-desktop";
 #[derive(Clone, Serialize, Deserialize)]
 struct Package {
     manifest: Manifest,
@@ -636,6 +639,11 @@ impl Manifest {
         self.source_kind().is_some()
     }
 
+    // File authorization remains separate; this only controls rendering without a ready source.
+    fn requires_ready_source(&self) -> bool {
+        self.requires_read_source() && !self.source_file_optional
+    }
+
     /// 这个插件的输出落在哪些位置，由能力表从能力和归属算出。
     fn surfaces(&self) -> Vec<Surface> {
         capabilities::check(&self.runtime, &self.owner, &self.capabilities).unwrap_or_default()
@@ -703,11 +711,20 @@ impl Manifest {
         {
             return Err(fail("请核对插件 ID、作者、版本和 API 版本"));
         }
+        if m.source_file_optional && m.source_kind() != Some(SourceKind::File) {
+            return Err(fail("sourceFileOptional 仅用于 source.read: file"));
+        }
         let min_refresh = m.min_refresh_seconds();
         if !(min_refresh..=86400).contains(&m.refresh_seconds) {
             return Err(fail(&format!("refreshSeconds 须为 {min_refresh}～86400 秒")));
         }
         capabilities::check(&m.runtime, &m.owner, &m.capabilities).map_err(|e| fail(&e))?;
+        let christmas = m.has_capability("appearance.christmas");
+        if christmas != (m.id == CHRISTMAS_PLUGIN)
+            || christmas && (!cfg!(windows) || m.owner != "status" || !m.permissions.is_empty())
+        {
+            return Err(fail("圣诞桌面能力仅适用于 Windows 上的官方圣诞桌面插件"));
+        }
         if m.navigation_icon.is_some() && (m.owner != "status" || !m.has_capability("status.page")) {
             return Err(fail("navigationIcon 只适用于声明了 status.page 的独立功能插件"));
         }
@@ -1265,6 +1282,7 @@ impl Package {
         }
         if self.manifest.has_capability("island.pinned") && self.manifest.supports_canvas_images() {
             input["supports_pinned_side_canvas"] = Value::Bool(true);
+            input["pinned_canvas_max_height"] = json!(crate::plugin_canvas::PINNED_MAX_HEIGHT);
         }
         if let Some(codex) = codex.filter(|_| self.manifest.has_capability("codex.tasks")) {
             input["codexTasks"] = codex.clone();
@@ -1274,6 +1292,9 @@ impl Package {
         }
         if self.manifest.has_capability("quota.read") {
             input["quotaAccounts"] = json!(quota_accounts.unwrap_or_default());
+        }
+        if self.manifest.has_capability("quota.source") {
+            input["quota_max_windows"] = json!(crate::quota_plugin::MAX_WINDOWS);
         }
         let launch_apps = launch_apps.filter(|_| self.manifest.has_capability("apps.launch"));
         if self.manifest.has_capability("apps.launch") {
@@ -1322,7 +1343,7 @@ impl Package {
         let invocation = call.prepare(&mut input);
         let invocation = if track_form { interactions::ACTION_WITH_FORM_READS } else { invocation };
         let mocked_ready = mock.and_then(|mock| mock.apply(&mut input));
-        let ready = !require_source || mocked_ready.unwrap_or(source_ready);
+        let ready = !self.manifest.requires_ready_source() || mocked_ready.unwrap_or(source_ready);
         let raw = devtools::run_script(
             self.source.as_bytes(), &self.manifest.entry, input.to_string(), invocation, logs,
         )?;
@@ -1569,6 +1590,8 @@ pub struct LocalPlugins {
     #[cfg(windows)]
     market_job: Option<market_state::MarketJob>,
     #[cfg(windows)]
+    market_file_update: Option<market_state::PendingFileUpdate>,
+    #[cfg(windows)]
     market_favorites: BTreeMap<String, String>,
     #[cfg(windows)]
     market_browse_preferences: MarketBrowsePreferences,
@@ -1627,6 +1650,8 @@ impl LocalPlugins {
             official_market: Default::default(),
             #[cfg(windows)]
             market_job: None,
+            #[cfg(windows)]
+            market_file_update: None,
             #[cfg(windows)]
             market_favorites: Default::default(),
             #[cfg(windows)]
@@ -1799,6 +1824,34 @@ impl LocalPlugins {
         let (id, record) = self.records.iter().find(|(_, record)| record.enabled
             && record.package.as_ref().is_some_and(|package| package.manifest.is_mail_view()))?;
         Some((id.as_str(), record.package.as_ref()?.mail_view(&record.values).ok()?))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn christmas_effects(&self) -> (bool, bool) {
+        let Some(record) = self.records.get(CHRISTMAS_PLUGIN).filter(|record|
+            record.enabled && !record.market_revoked && !record.status_page_disabled
+                && record.package.as_ref().is_some_and(|package| package.manifest.has_capability("appearance.christmas"))
+        ) else { return (false, false) };
+        Self::christmas_values(record)
+    }
+
+    #[cfg(windows)]
+    fn christmas_values(record: &Record) -> (bool, bool) {
+        let on = |key| record.values.get(key).is_some_and(|value| value == "true");
+        (on("desktop-snow"), on("island-snow"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn christmas_switches(&self) -> (bool, bool) {
+        self.records.get(CHRISTMAS_PLUGIN).map_or((false, false), Self::christmas_values)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_christmas_switches(&mut self, desktop: bool, island: bool) -> Result<()> {
+        let mut values = self.installed(CHRISTMAS_PLUGIN)?.values;
+        values.insert("desktop-snow".into(), desktop.to_string());
+        values.insert("island-snow".into(), island.to_string());
+        self.save(CHRISTMAS_PLUGIN, values)
     }
 
     pub(crate) fn active_page_shortcut_colors(&self) -> Option<&BTreeMap<String, [u8; 3]>> {
@@ -2736,6 +2789,7 @@ impl LocalPlugins {
                 let package = r.package.as_ref().unwrap();
                 if matches!(&call, Call::Refresh)
                     && package.manifest.is_status_page()
+                    && package.manifest.requires_ready_source()
                     && matches!(&source, SourceInput::Offline | SourceInput::OfflineWithReason { .. })
                 {
                     return Ok(Rendered::StatusOffline);
@@ -2967,7 +3021,7 @@ impl LocalPlugins {
             }
             Some(Ok(_)) => (None, StatusHealth::Stale),
             Some(Err(health)) => (None, *health),
-            None if package.manifest.requires_read_source() && record.source_grant().is_none() => {
+            None if package.manifest.requires_ready_source() && record.source_grant().is_none() => {
                 (None, StatusHealth::Unconfigured)
             }
             None if self.errors.get(id).is_some_and(|error| error.starts_with("插件画面有误")) => {

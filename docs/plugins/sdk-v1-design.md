@@ -182,6 +182,7 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 待办、日程、额度来源和状态详情插件可以申请一类数据源。在「设置 → 插件 → 已安装」授权所选文件、本机 HTTP 地址或清单声明的 HTTPS 来源。授权可随时撤销，卸载会清除授权。
 
 - `file` 读取系统选择器选中的一个 UTF-8 文件，拒绝网络盘、目录和重解析路径。数据文件可以在原路径更新。
+- 支持手动录入的状态页可以同时声明 `"sourceFileOptional": true` 和 `"permissions": {"source.read": "file"}`。未选文件和文件读取失败时，`refresh` 分别收到 `source.status` 为 `unconfigured` 和 `offline`，都可以显示已保存的内容。如果集市更新只新增这一项权限，用户先确认升级，之后可在插件设置中选择具体文件。
 - `loopback` 对用户确认的完整地址做 GET，例如 `http://127.0.0.1:8080/status`。支持 `127.0.0.1`、`[::1]` 和 `localhost`，直接连接回环地址，设置 2 秒请求预算，拒绝重定向、URL 账号密码和非回环地址。
 - 清单可用 `"loopbackDefaultUrl":"http://127.0.0.1:39778/status"` 预填回环授权地址。用户可改端口和路径，保存授权后才开始读取。
 - `file` 和 `loopback` 的读取上限均为 128 KiB。
@@ -278,7 +279,7 @@ function refresh({ source }) {
 }
 ```
 
-- `windows` 可提供 1 至 3 项，每项填写 `label`。剩余百分比用 `remaining_pct`（0 至 100），剩余数量用 `remaining` 和 `unit`，已用数量或费用用 `used` 和 `unit`。三种写法每项选一种。`remaining` 和 `used` 均为非负数，可另填正数 `limit`。实际用量可以超过限额。
+- `windows` 可提供 1 至 4 项，每项填写 `label`。剩余百分比用 `remaining_pct`（0 至 100），剩余数量用 `remaining` 和 `unit`，已用数量或费用用 `used` 和 `unit`。三种写法每项选一种。`remaining` 和 `used` 均为非负数，可另填正数 `limit`。实际用量可以超过限额。需要兼容旧版宿主时，可通过 `input.quota_max_windows ?? 3` 选择返回条数。
 - 每项可填 `period_secs` 和 `reset_at`，分别是周期秒数和重置 Unix 时间戳。整份额度可选 `expires_at`，用于显示到期 Unix 时间戳。到期与重置各自独立。
 - 可返回 `quota: null` 撤下当前读数。申请取数权限的插件，在未授权或读取失败时由宿主管理撤下；其他来源的数据和选中设置可继续使用。暂停额度页或停用插件时，该来源会撤下。面板手动刷新会同时触发已启用的额度插件。
 - 额度输出保留在本次运行中。若插件声明了 `storage`，脚本可额外返回自己的私有存储。打包校验时源状态为 `unconfigured`，入口应能处理该状态。
@@ -420,7 +421,7 @@ function refresh() {
 
 内置图标节点写作 `{"icon":"heart","rect":[0,0,22,22]}`，图标名与列表设置的 `icon` 子项一致，可以指定填充和描边样式。
 
-常驻小画布同时需要 `island.pinned` 和 `status.canvas`，返回 `{"pinned":{"canvas":{"width":126,"nodes":[…]}}}`。高度固定为 22，宽度为 1–156，最多 60 个节点。每张画布可设置 `fit_width: true`，按节点的实际宽度收紧常驻位，以 `width` 为上限。固定图表可以沿用指定宽度。横向滚动给单行 `text` 节点传入完整文字并配置 `max_width` 与 `loop.kind:"flow"`，宿主在文字溢出时裁剪并滚动。画布数组每 8 秒轮换，每张画布再次出现时接着上次的滚动进度。[常驻画布样例](../../spike/examples/canvas-pinned-demo/plugin.json)
+状态页插件需声明 `island.pinned` 和 `status.canvas` 才能返回常驻小画布。纯常驻插件用 `owner:"pages"` 和 `island.pinned` 即可。两类都返回 `{"pinned":{"canvas":{"width":126,"nodes":[…]}}}`。高度默认 22，可显式指定 `height` 从 22 到 `input.pinned_canvas_max_height`，当前上限为 28。兼容旧版宿主时用 `input.pinned_canvas_max_height ?? 22`。宽度为 1–156，最多 60 个节点。每张画布可设置 `fit_width: true`，按节点的实际宽度收紧常驻位，以 `width` 为上限。固定图表可以沿用指定宽度。横向滚动给单行 `text` 节点传入完整文字并配置 `max_width` 与 `loop.kind:"flow"`，宿主在文字溢出时裁剪并滚动。画布数组每 8 秒轮换，每张画布再次出现时接着上次的滚动进度。[常驻画布样例](../../spike/examples/canvas-pinned-demo/plugin.json)
 
 收到 `input.supports_pinned_side_canvas === true` 时，可在 `pinned.canvas` 之外提供单张 `pinned.side_canvas`。左右停靠时使用这张画布，上下停靠和旧版本宿主继续使用 `pinned.canvas`。侧边画布尺寸和节点限制与常驻小画布相同，建议宽度为 32，适配收起的侧边栏。
 
@@ -636,9 +637,13 @@ Windows 独立状态页声明 `action`、`"permissions":{"source.write":"https"}
 
 Windows 独立状态页同时声明 `action` 和 `apps.launch`。用户在插件所属设置页添加本机 EXE，或指向本机 EXE 且没有启动参数的快捷方式。每个插件最多授权 8 个应用。脚本从 `input.localApps` 得到 `[{id,name,image}]`，其中 `image` 可直接作为状态页画布的图标引用。点击动作可返回 `{launchApp:id}`。路径、命令行和选择器由宿主管理，撤销授权或更新插件后需重新选择。用户填写的 HTTPS 链接可使用 `browser.open`，由岛仔确认目标后交给默认浏览器。
 
+`appearance.christmas` 仅供内置的圣诞桌面插件声明。脚本使用状态页和设置，桌面渲染器由岛仔随插件启停，岛体积雪由岛仔绘制。
+
 #### 读取内置 AI 额度
 
 独立状态页声明 `quota.read` 后，用户可以在插件设置里逐个授权 AI 额度账号。只有获授权的账号会出现在 `input.quotaAccounts`。每项包括 `name`、`provider`、`snapshot`、`stale` 和 `reason`，未获授权时列表为空。快照包括宿主已有的 `plan`、`windows`、`extra`、`at` 和可选的中转额度明细 `relay`。`reason` 可为 `paused`、`stale`、`pending`、`unavailable` 或 `null`。`quota.read` 只读取现有快照，插件权限不包含刷新账号或读取凭据。
+
+Antigravity 快照可附带 `snapshot.groups`，共最多 32 个额度项。每组含 `id`、`name` 和 `windows`。内置组 ID 为 `gemini`、`third_party` 和 `argon`。其他组的 ID 和名称采用 CLI 提供的值，缺省为 `null`。每项含额度项 `id`、展示用 `label`、周期秒数 `seconds`、Unix 重置时间 `reset`、剩余比例 `remaining_pct`（0–100）、剩余数量 `remaining_amount` 和 `disabled`。额度项 ID 沿用 CLI 标识，其中旧版的 `gemini-argon-wtu-weekly` 统一为 `gemini-argon-weekly`。两个剩余值都为 `null` 时，按 `disabled` 区分已停用与不可用。
 
 #### 浏览器打开授权
 

@@ -1081,13 +1081,62 @@ fn file_data_object(path: &std::path::Path) -> Result<windows::Win32::System::Co
         result
     }
 }
-/// 原生拖出只允许复制，取消拖放不会改变置物架与原文件。
+fn text_format() -> windows::Win32::System::Com::FORMATETC {
+    use windows::Win32::System::Com::{FORMATETC, DVASPECT_CONTENT, TYMED_HGLOBAL};
+    FORMATETC {
+        cfFormat: windows::Win32::System::Ole::CF_UNICODETEXT.0,
+        dwAspect: DVASPECT_CONTENT.0 as u32,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+        ..Default::default()
+    }
+}
+
+/// 直接交付 Unicode 文本，拖放不会污染系统剪贴板。
+fn text_data_object(text: &str) -> Result<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::Foundation::{GlobalFree, E_INVALIDARG};
+    use windows::Win32::System::Com::{IDataObject, STGMEDIUM, STGMEDIUM_0};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+    use windows::Win32::UI::Shell::SHCreateDataObject;
+    if text.is_empty() || text.contains('\0') {return Err(E_INVALIDARG.into());}
+    let wide: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let data: IDataObject = SHCreateDataObject(None, None, None)?;
+        let mem = GlobalAlloc(GHND, std::mem::size_of_val(wide.as_slice()))?;
+        let ptr = GlobalLock(mem);
+        if ptr.is_null() {
+            let err = windows::core::Error::from_win32();
+            let _ = GlobalFree(mem);
+            return Err(err);
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast(), wide.len());
+        let _ = GlobalUnlock(mem);
+        let format = text_format();
+        let medium = STGMEDIUM {tymed:format.tymed, u:STGMEDIUM_0 {hGlobal:mem}, ..Default::default()};
+        // 交接成功后由数据对象释放内存，失败时仍归本方。
+        if let Err(err) = data.SetData(&format, &medium, true) {
+            let _ = GlobalFree(mem);
+            return Err(err);
+        }
+        Ok(data)
+    }
+}
+
+pub fn drag_text(text: &str) -> Result<()> {
+    drag_copy(|| text_data_object(text))
+}
+
 pub fn drag_file(path: &std::path::Path) -> Result<()> {
+    drag_copy(|| file_data_object(path))
+}
+
+/// 原生拖出只允许复制，取消拖放不会改变置物架与原文件。
+fn drag_copy(create: impl FnOnce() -> Result<windows::Win32::System::Com::IDataObject>) -> Result<()> {
     unsafe {
         use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, DROPEFFECT_COPY};
         use windows::Win32::UI::Shell::SHDoDragDrop;
         let initialized = OleInitialize(None).is_ok();
-        let result = file_data_object(path)
+        let result = create()
             .and_then(|data| SHDoDragDrop(None, &data, None, DROPEFFECT_COPY).map(|_| ()));
         if initialized {
             OleUninitialize();
@@ -1098,6 +1147,28 @@ pub fn drag_file(path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shelf_drag_text_preserves_unicode_and_crlf() {
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, ReleaseStgMedium};
+        assert!(text_data_object("").is_err());
+        assert!(text_data_object("a\0b").is_err());
+        unsafe {
+            OleInitialize(None).unwrap();
+            let data = text_data_object("岛仔🌦\n一\r\n二").unwrap();
+            let mut storage = data.GetData(&text_format()).unwrap();
+            let mem = storage.u.hGlobal;
+            let ptr = GlobalLock(mem);
+            assert!(!ptr.is_null());
+            let text = windows::core::PCWSTR(ptr.cast()).to_string().unwrap();
+            let _ = GlobalUnlock(mem);
+            ReleaseStgMedium(&mut storage);
+            drop(data);
+            OleUninitialize();
+            assert_eq!(text, "岛仔🌦\r\n一\r\n二");
+        }
+    }
+
     #[test]
     fn notifications_skip_history_but_detect_reused_ids_and_updated_content(){
         let mut baseline=NotificationBaseline{primed:true,..Default::default()};
@@ -1318,7 +1389,7 @@ pub(crate) fn avoidance_windows()->std::result::Result<Vec<crate::avoidance::Can
     Ok(items)
 }
 
-fn executable_description(path:&str)->Option<String> {
+pub(crate) fn executable_description(path:&str)->Option<String> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW,GetFileVersionInfoW,VerQueryValueW};
     let path:Vec<u16>=path.encode_utf16().chain(Some(0)).collect();

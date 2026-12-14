@@ -215,10 +215,14 @@ impl App {
         }
         if self.plugin_notice_detail_open() && (env.screen_locked || env.fullscreen_hidden
             || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
-            self.plugin_notice_ui.detail = None;
-            self.plugin_notice_ui.answers.clear();
-            self.plugin_notice_ui.submitted = false;
+            self.close_plugin_notice_detail();
         }
+    }
+
+    pub(crate) fn close_plugin_notice_detail(&mut self) {
+        self.plugin_notice_ui.detail = None;
+        self.plugin_notice_ui.answers.clear();
+        self.plugin_notice_ui.submitted = false;
     }
 
     fn show_plugin_notice_detail(&mut self, source: &str, id: &str) {

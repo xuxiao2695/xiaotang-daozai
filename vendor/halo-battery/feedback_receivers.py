@@ -17,6 +17,7 @@ class _VerifiedReceiverProvider(Provider):
     report_proof = None
     approximate = False
     confirmed_identity = False
+    read_only = False
 
     def matches(self, row):
         if ((row.get("vendor_id"), row.get("product_id")) != self.receiver
@@ -37,7 +38,7 @@ class _VerifiedReceiverProvider(Provider):
         row = rows[0]
         device = hid.device()
         try:
-            device.open_path(row["path"])
+            device.open_path(row["path"], read_only=self.read_only)
             caps = device.get_report_lengths()
             lengths = zip(("input", "output", "feature"), self.report_lengths)
             if any(expected is not None and caps[key] != expected for key, expected in lengths):
@@ -58,6 +59,32 @@ class _VerifiedReceiverProvider(Provider):
 
     def read_selected_collection(self, device, _row):
         return self.read_battery(device)
+
+
+class SonyPulseExploreProvider(_VerifiedReceiverProvider):
+    # PlayStation Link 接收器由多款耳机共用，报告还需确认已连接的设备是 PULSE Explore。
+    # https://github.com/Ferris-echo/FerrisPulse/blob/457be39fddfc0f5061bd52c46db587572b35e5e5/src/Hardware/SonyDeviceHelper.PulseExplore.cs
+    name = "sony_pulse_explore"
+    device_name = "索尼 PULSE Explore"
+    kind = "headset"
+    receiver = (0x054C, 0x0ECC)
+    usage = (0xFF01, 0x0020)
+    report_proof = "sony_pulse_explore_verified"
+    report_lengths = (64, 0, 64)
+    approximate = True
+    read_only = True
+
+    def read_battery(self, device):
+        report = bytes(device.get_feature_report(0xB0, 64))
+        if (len(report) != 64 or report[:3] != b"\xB0\x50\x01"
+                or report[29:31] != b"\x11\x00" or not report[39] & 1):
+            return None
+        # 只使用在线耳机的 0–15 档读数。两只都在线时显示较低的一只。
+        levels = [level for flag, level in ((0x10, report[55] & 0x0F), (0x20, report[55] >> 4))
+                  if report[56] & flag]
+        if not levels:
+            return None
+        return (min(levels) * 100 + 7) // 15, None
 
 
 def _read_interrupt_battery(device, request, decode, *, drain_reports=4, max_reports=8, timeout=0.30, input_length=None):
@@ -84,6 +111,56 @@ def _read_interrupt_battery(device, request, decode, *, drain_reports=4, max_rep
         if sample is not None:
             return sample
     return None
+
+
+class VgnNeon75Provider(_VerifiedReceiverProvider):
+    # V HUB 的 getDongleData 用 Feature 0 查询接收器状态。
+    # https://github.com/Ferris-echo/FerrisPulse/blob/457be39fddfc0f5061bd52c46db587572b35e5e5/src/Hardware/VgnKeyboardHelper.cs#L100-L150
+    name = "vgn_neon75"
+    device_name = "VGN Neon75"
+    kind = "keyboard"
+    receiver = (0x3151, 0x5038)
+    usage = (0xFFFF, 0x0002)
+    report_lengths = (None, None, 65)
+    report_proof = "vgn_neon75_report_verified"
+
+    def read_battery(self, device):
+        # 校验值 0x08 等于命令区字节和的低八位按位取反。
+        query = bytes.fromhex("00 F7 00 00 00 00 00 00 08") + bytes(56)
+        if device.send_feature_report(query) != len(query):
+            return None
+        time.sleep(0.035)
+        reply = bytes(device.get_feature_report(0, 65))
+        if len(reply) == 65 and reply[0] == 0:
+            reply = reply[1:]
+        # 状态有效，键盘在线，且接收器当前挂载键盘。
+        if len(reply) == 64 and reply[0] != 0 and reply[3] == 0 and reply[6] in (1, 3) and reply[1] <= 100:
+            return reply[1], None
+        return None
+
+
+class EdifierHaloSpaceProvider(_VerifiedReceiverProvider):
+    # TempoHub 在 EC 控制集合上用 D0 查询，电量载荷只有一个字节。
+    # https://github.com/Ferris-echo/FerrisPulse/blob/457be39fddfc0f5061bd52c46db587572b35e5e5/docs/EDIFIER_HALO_SPACE_PROTOCOL.md
+    name = "edifier_halo_space"
+    device_name = "漫步者花再 Halo Space"
+    kind = "headset"
+    receiver = (0x2D99, 0xE049)
+    usage = (0xFF14, 0x0001)
+    interfaces = (4,)
+    report_lengths = (64, 64, 0)
+
+    def read_battery(self, device):
+        query = bytes.fromhex("2E AA EC D0 00 00 66") + bytes(57)
+        return _read_interrupt_battery(device, query, self.decode, max_reports=3, timeout=0.4)
+
+    @staticmethod
+    def decode(reply):
+        if (len(reply) != 64 or not reply.startswith(b"\x2F\xBB\xEC\xD0\x00\x01")
+                or (sum(reply[1:7]) & 0xFF) != reply[7]):
+            return None
+        level = reply[6] ^ 0xA5
+        return (level, None) if level <= 100 else None
 
 
 def _decode_l8_max(reply):
@@ -988,10 +1065,17 @@ class MchoseK7V2UltraPlusProvider(_VerifiedReceiverProvider):
         return _read_interrupt_battery(device, mchose.make_mc_request(), mchose.parse_mc_info)
 
 
-def _decode_mchose_1015_keyboard(reply):
+def _decode_mchose_1015_keyboard(reply, is_g87):
+    identity = reply[mchose.MC_HEADER:mchose.MC_HEADER + 4]
+    if identity == b"\x37\x38\x29\x20":
+        if not is_g87 or len(reply) != 64 or reply[3] != 20:
+            return None
+        # G87 V3 的 0x2029 状态页在校验字节之后可能留有上一帧的数据。
+        reply = reply[:mchose.MC_HEADER + reply[3] + 1]
+    elif identity != b"\x37\x38\x23\x20":
+        return None
     payload = mchose.mc_payload(reply)
-    if (payload is None or len(payload) < 20 or payload[:4] != b"\x37\x38\x23\x20"
-            or payload[10] == 0):
+    if payload is None or len(payload) < 20 or payload[10] == 0:
         return None
     return mchose.parse_mc_info(reply)
 
@@ -1017,8 +1101,10 @@ class Mchose1015KeyboardProvider(_VerifiedReceiverProvider):
         return product in self.models and super().matches(row)
 
     def read_selected_collection(self, device, row):
-        self.device_name = self.models[row["product_string"].strip().casefold()]
-        return _read_interrupt_battery(device, mchose.make_mc_request(), _decode_mchose_1015_keyboard)
+        product = row["product_string"].strip().casefold()
+        self.device_name = self.models[product]
+        return _read_interrupt_battery(device, mchose.make_mc_request(),
+                                       lambda reply: _decode_mchose_1015_keyboard(reply, product == "mchose g87 v3 2.4g"))
 
 
 class _SonixKeyboardStatusProvider(_VerifiedReceiverProvider):

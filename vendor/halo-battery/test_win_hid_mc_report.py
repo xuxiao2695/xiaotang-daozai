@@ -75,6 +75,8 @@ class WinHidMcReportTest(unittest.TestCase):
     def test_feedback_receivers_verify_reports_before_opening(self):
         cases = [
             ((0x24AE, 0x1452, 0xFF00, 2, 19, 0, 0), "", 1, "rapoo_passive_vt_report_verified", 0),
+            ((0x3151, 0x5038, 0xFFFF, 2, 0, 0, 65), "", 1, "vgn_neon75_report_verified", 2),
+            ((0x054C, 0x0ECC, 0xFF01, 0x20, 64, 0, 64), "", 1, "sony_pulse_explore_verified", 2),
             ((0x372E, 0x103D, 0xFF00, 1, 0, 0, 64), "", 1, "eweadn_103d_verified", 2),
             ((0x391D, 0x1A2A, 0xFFA0, 2, 33, 33, 0), "", 1, "vgn_falcon3_verified", 1),
             ((0x3654, 0x6901, 0xFF02, 2, 65, 65, 0), "", 3, "darkrim_shadow_verified", 1),
@@ -206,6 +208,17 @@ class WinHidMcReportTest(unittest.TestCase):
         self.assertEqual(s9.report_calls, [(2, 3, 64)])
         s9.report_results[2] = HIDP_STATUS_SUCCESS, 4
         self.assertIs(self.metadata(s9)["eweadn_s9_pro_report_verified"], False)
+
+    def test_rapoo_air_max_v2_requires_the_wireless_pid_and_input_report(self):
+        caps = dict(vid=0x24AE, pid=0x1B0D, page=0xFF00, usage=2, input_length=19, output_length=0)
+        good = FakeHidMetadata(**caps)
+        self.assertIs(self.metadata(good)["rapoo_passive_vt_report_verified"], True)
+        self.assertEqual(good.report_calls, [(0, 7, 19)])
+        for changes in (dict(pid=0x4B0D), dict(pid=0x1B16), dict(usage=14), dict(page=1),
+                        dict(report_results={0: (0, 0)})):
+            with self.subTest(changes=changes):
+                info = self.metadata(FakeHidMetadata(**{**caps, **changes}))
+                self.assertIs(info["rapoo_passive_vt_report_verified"], False)
 
     def test_v98_requires_a_unique_numbered_report_on_the_control_collection(self):
         results = {1: (0xC011000A, 0), (1, 9): (HIDP_STATUS_SUCCESS, 9)}

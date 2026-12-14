@@ -15,6 +15,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 /// 剪贴板分栏一屏显示的条数。
 pub(crate) const CLIP_ROWS: usize = 4;
 const MUSIC_VOLUME_RECT: Rect = Rect::from_min_max(Pos2::new(345.0,6.0),Pos2::new(389.0,104.0));
+pub(crate) const TODO_LIST_RECT: Rect = Rect::from_min_max(Pos2::new(122.0, 31.0), Pos2::new(377.0, 124.0));
+const TODO_TITLE_X: f32 = 150.0;
+const TODO_TITLE_WIDTH: f32 = 179.0;
 
 struct TodoRowText {
     lines: Vec<String>,
@@ -22,31 +25,54 @@ struct TodoRowText {
 }
 
 impl TodoRowText {
-    fn new(c: &Card, item: &crate::model::TodoItem) -> Self {
-        let tag = c.fit(&crate::model::repeat_tag(item.repeat), size::TINY, W::Regular, 56.0);
+    fn new(c: &Card, title: &str, tag: &str) -> Self {
+        let tag = c.fit(tag, size::TINY, W::Regular, 56.0);
         let tag_width = if tag.is_empty() { 0.0 } else { c.text_w(&tag, size::TINY, W::Regular) + 6.0 };
-        let mut lines = c.wrap(&item.text, size::BODY, W::Regular, 104.0 - tag_width, 2);
+        let mut lines = c.wrap(title, size::BODY, W::Regular, TODO_TITLE_WIDTH - tag_width, 2);
         if lines.len() == 2 {
             lines.truncate(1);
             let first = &mut lines[0];
-            let rest = &item.text[first.len()..];
+            let rest = &title[first.len()..];
             if rest.starts_with(['，','。','、','；','：','！','？','）','》','】','”','’']) && first.chars().nth(1).is_some() {
                 first.pop();
             } else if first.ends_with(|c: char| c.is_ascii_alphanumeric()) && rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
                 if let Some(space) = first.rfind(' ') { first.truncate(space + 1); }
             }
             // 标签只占第一行，续行使用完整宽度；显式换行保留在两行之间。
-            let rest = &item.text[first.len()..];
-            let second = c.wrap(rest.strip_prefix('\n').unwrap_or(rest), size::BODY, W::Regular, 104.0, 2);
+            let rest = &title[first.len()..];
+            let second = c.wrap(rest.strip_prefix('\n').unwrap_or(rest), size::BODY, W::Regular, TODO_TITLE_WIDTH, 2);
             if let Some(line) = second.first() {
-                lines.push(if second.len() == 1 { line.clone() } else { c.fit(&format!("{line}…"), size::BODY, W::Regular, 104.0) });
+                lines.push(if second.len() == 1 { line.clone() } else { c.fit(&format!("{line}…"), size::BODY, W::Regular, TODO_TITLE_WIDTH) });
             }
         }
         Self { lines, tag }
     }
 
     fn height(&self) -> f32 {
-        if self.lines.len() > 1 { 33.0 } else { 22.0 }
+        if self.lines.len() > 1 { 30.0 } else { 19.0 }
+    }
+
+    fn draw(&self, c: &Card, x: f32, y: f32, tag_color: Color32, checked: f32) {
+        let ink = mix(Color32::from_gray(235), Color32::from_gray(110), checked);
+        for (line, text) in self.lines.iter().enumerate() {
+            let line_y = y + line as f32 * 12.0;
+            let width = c.text(x, line_y + 3.8, text, size::BODY, W::Regular, ink, H::Left);
+            if line == 0 && !self.tag.is_empty() {
+                c.text(x + width + 5.0, y + 3.2, &self.tag, size::TINY, W::Regular, tag_color, H::Left);
+            }
+            if checked > 0.0 {
+                c.fill(x, line_y + 0.2, width * smoothstep(0.2, 1.0, checked), 1.0, 0.5, Color32::from_gray(110));
+            }
+        }
+    }
+
+    fn draw_synced(&self, c: &Card, task: &crate::calendar::Task, check_x: f32, text_x: f32, y: f32) {
+        let ink = if task.completed { theme::GREEN } else { theme::GRAY };
+        c.ring(check_x, y, 5.2, 1.3, ink);
+        if task.completed {
+            paint::check(c, check_x, y, 5.0, 1.0, 1.3, ink);
+        }
+        self.draw(c, text_x, y, theme::GRAY, if task.completed { 1.0 } else { 0.0 });
     }
 }
 
@@ -452,12 +478,16 @@ impl App {
         paint::play_pause(&c2, 264.0, 106.5, 11.0, run, theme::WHITE);
         let b2=b2.on_hover_text(if self.pomo.running{crate::tr!("暂停计时", "Pause timer")}else{crate::tr!("开始计时", "Start timer")});
         if b2.clicked() {
-            self.pomo.completion_pending=false;
-            if self.pomo.remaining <= 0.0 {
-                self.pomo.reset_remaining(self.phase_secs(self.pomo.phase));
-            }
-            self.pomo.running = !self.pomo.running;
+            self.set_focus_running(!self.pomo.running);
         }
+    }
+
+    pub(crate) fn set_focus_running(&mut self, running: bool) {
+        self.pomo.completion_pending = false;
+        if self.pomo.remaining <= 0.0 {
+            self.pomo.reset_remaining(self.phase_secs(self.pomo.phase));
+        }
+        self.pomo.running = running;
     }
 
     fn set_phase(&mut self, ph: Phase) {
@@ -776,6 +806,8 @@ impl App {
             c.text(left + w / 2.0, 24.3, label, font, W::Bold, if selected { theme::WHITE } else { theme::GRAY }, H::Center);
             if r.clicked() && !selected {
                 self.shelf_tab = i;
+                #[cfg(windows)]
+                { self.shelf_tools.selection = None; }
                 self.confirm_clear = None;
                 self.clip_confirm_clear = None;
             }
@@ -791,15 +823,24 @@ impl App {
         if drag > 0.002 { self.shelf_tab = 0; }
         self.shelf_tabs(header, 13.0);
         let header=header.shifted(-self.right_header_shift(),0.0);
+        #[cfg(windows)]
+        if drag <= 0.002 && self.smart_shelf_page(c, cmds) {
+            self.shelf_x.clear();
+            return;
+        }
         if self.shelf_tab == 1 {
             self.page_clipboard(c, &header, env, cmds);
             return;
         }
         header.text(344.0,23.0,crate::tr!("添加", "Add"),size::SMALL,W::Regular,theme::GRAY,H::Right);
         if header.hit(311.0,8.0,38.0,22.0,"shelf-add").on_hover_text(crate::tr!("从电脑选择文件", "Choose files from your computer")).clicked(){cmds.push(Cmd::AddFiles);}
-        if n>5 {c.text(209.5,121.0,&crate::tr!("{first}–{last} / {n} · 滚轮查看", "{first}–{last} / {n} · Scroll for more"; first=self.shelf_first+1,last=(self.shelf_first+5).min(n)),10.5,W::Regular,theme::DIM,H::Center);}
+        #[cfg(windows)]
+        let selecting = n > 0 && drag <= 0.002 && self.shelf_tools_bar(c);
+        #[cfg(not(windows))]
+        let selecting = false;
+        if !selecting && n>5 {c.text(209.5,121.0,&crate::tr!("{first}–{last} / {n} · 滚轮查看", "{first}–{last} / {n} · Scroll for more"; first=self.shelf_first+1,last=(self.shelf_first+5).min(n)),10.5,W::Regular,theme::DIM,H::Center);}
 
-        if n > 0 {
+        if !selecting && n > 0 {
             // 「添加」左边的「清空」：第一次点变红，3 秒内再点才真正清空。
             // 「确认」与「清空」同宽，不会挤到顶栏时间。
             let confirming = self.confirm_clear.is_some();
@@ -859,34 +900,43 @@ impl App {
         let scroll = self.shelf_scroll.pos;
         let row = c.clipped(36.0, 28.0, 347.0, 100.0);
         let dt = self.dt;
-        let items = self.shelf.items.clone();
-        self.icons.retain(&items);
-        self.shelf_x.retain(|p, _| items.contains(p));
-        for (i, p) in items.iter().enumerate() {
+        // 仅维护屏内五项及两侧缓冲项，长列表不逐帧复制路径或更新离屏弹簧。
+        let first = (scroll as usize).min(n.saturating_sub(5));
+        let range = first.saturating_sub(3)..(first+8).min(n);
+        self.icons.retain(&self.shelf.items[first.saturating_sub(12)..(first+17).min(n)]);
+        self.shelf_x.retain(|p,_|self.shelf.items[range.clone()].contains(p));
+        for i in range {
+            let p = &self.shelf.items[i];
             let target = center + (i as f32 - scroll - (visible - 1.0) / 2.0) * slot;
-            let born = self.shelf_born.get(p).copied();
-            let s = self.shelf_x.entry(p.clone()).or_insert_with(|| {
+            let age = self.shelf_born.get(p).map(|at|(self.t-at) as f32).filter(|age|*age<0.65);
+            let s = if let Some(s) = self.shelf_x.get_mut(p) { s } else {
                 // 新放入的从右侧滑进来；启动时已有的直接就位
-                let start = if born.is_some() { target + slot * 0.9 } else { target };
-                Spring::new(start, 230.0, 0.9)
-            });
+                let start = if age.is_some_and(|t| t<0.35) { target + slot * 0.9 } else { target };
+                self.shelf_x.entry(p.clone()).or_insert_with(|| Spring::new(start, 230.0, 0.9))
+            };
             s.target = target;
             s.step(dt);
             let x = s.pos;
             if x < 0.0 || x > 420.0 {
                 continue;
             }
-            let appear = born.map(|b| smoothstep(0.0, 0.35, (self.t - b) as f32)).unwrap_or(1.0);
+            let appear = age.map(|t| smoothstep(0.0, 0.35, t)).unwrap_or(1.0);
             let edge = smoothstep(26.0, 60.0, x) * smoothstep(392.0, 358.0, x);
             let a = appear * edge;
             if a <= 0.01 {
                 continue;
             }
+            let p = &p.clone();
             let r = row.hit_drag(x - 31.0, 30.0, 62.0, 78.0, ("shelf", p));
             let show_hint=self.shelf_menu_rect.is_none() && !r.context_menu_opened() && !r.secondary_clicked();
             if show_hint {r.clone().on_hover_text(p.display().to_string());}
             let (h, pr) = row.hover_t(&r);
             let cc = row.faded(a).scaled(x, 66.0, 1.0 - 0.04 * pr);
+            if let Some(t) = age {
+                let flash=cc.faded(1.0-smoothstep(0.26,0.65,t));
+                flash.fill(x-31.0,30.0,62.0,77.0,10.0,Color32::from_rgba_unmultiplied(50,159,250,55));
+                flash.stroke(x-31.0,30.0,62.0,77.0,10.0,1.0,theme::CYAN);
+            }
             if h > 0.01 {
                 cc.fill(x - 31.0, 30.0, 62.0, 78.0, 10.0, Color32::from_white_alpha((16.0 * h) as u8));
             }
@@ -897,6 +947,18 @@ impl App {
             cc.text(x, 86.0, &name, size::SMALL, W::Semibold, theme::WHITE, H::Center);
             let meta=self.icons.get(c.ui.ctx(),p).map(|preview|preview.metadata).unwrap_or_default();
             cc.text(x, 99.0, &meta, size::TINY, W::Regular, theme::GRAY, H::Center);
+            #[cfg(windows)]
+            if let Some(selected) = &mut self.shelf_tools.selection {
+                if r.clicked() && !selected.remove(p) {selected.insert(p.clone());}
+                if selected.contains(p) {
+                    cc.stroke(x-31.0,30.0,62.0,77.0,10.0,1.0,theme::BLUE);
+                    cc.circle(x+22.0,39.0,7.0,theme::BLUE);
+                    paint::check(&cc,x+22.0,39.0,7.0,1.0,1.3,Color32::WHITE);
+                } else {
+                    cc.ring(x+22.0,39.0,6.5,1.2,theme::GRAY);
+                }
+                continue;
+            }
             if r.drag_started() && p.exists() {cmds.push(Cmd::DragFile(p.clone()));}
             let remove=row.hit(x+15.0,30.0,17.0,18.0,("shelf-remove",p));
             let remove_card=row.faded(a);
@@ -908,10 +970,14 @@ impl App {
                 if ui.button(crate::tr!("打开", "Open")).clicked(){if p.exists(){cmds.push(Cmd::Open(p.clone()));}ui.close_menu();}
                 if ui.button(crate::tr!("在文件夹中显示", "Show in folder")).clicked(){cmds.push(Cmd::Reveal(p.clone()));ui.close_menu();}
                 if ui.button(crate::tr!("复制完整路径", "Copy full path")).clicked(){cmds.push(Cmd::Copy(p.display().to_string()));ui.close_menu();}
+                #[cfg(windows)]
+                if let Some(label)=crate::shelf_tools::smart_label(p) {
+                    if ui.button(label).clicked(){self.smart_shelf_file(p.clone(), c.ui.ctx());ui.close_menu();}
+                }
                 if ui.button(crate::tr!("从置物架移除", "Remove from shelf")).clicked(){delete=true;ui.close_menu();}
                 self.shelf_menu_rect=Some(egui::Frame::menu(ui.style()).widget_rect(ui.min_rect()));
             });
-            if delete { self.shelf.remove(p); self.icons.remove(p); self.shelf_x.remove(p); self.shelf_born.remove(p); self.shelf_first=self.shelf_first.min(self.shelf.items.len().saturating_sub(5)); }
+            if delete { self.shelf.remove(p); self.icons.remove(p); self.shelf_x.remove(p); self.shelf_born.remove(p); self.shelf_first=self.shelf_first.min(self.shelf.items.len().saturating_sub(5)); break; }
             else if r.clicked() { if p.exists(){cmds.push(Cmd::Open(p.clone()));} else {self.say(crate::tr!("文件已移动或删除，可从置物架移除", "File moved or deleted. You can remove it from the shelf."));} }
         }
     }
@@ -984,7 +1050,11 @@ impl App {
             let y = 44.0 + row as f32 * 22.5;
             let key = clip.text.as_str();
             let widget_key = egui::Id::new(key);
-            let r = c.hit(48.0, y - 10.0, 254.0, 20.0, ("clip", widget_key));
+            let smart_width=if cfg!(windows) {32.0} else {0.0};
+            let r = c.hit(48.0, y - 10.0, 254.0-smart_width, 20.0, ("clip", widget_key));
+            // 在原响应上增加拖出，保留单击复制和记录重排时的命中标识。
+            let r = if c.live {r.interact(egui::Sense::click_and_drag())} else {r};
+            if r.drag_started_by(egui::PointerButton::Primary) {_cmds.push(Cmd::DragText(key.to_owned()));}
             let (h, _) = c.hover_t(&r);
             if h > 0.01 {
                 c.fill(48.0, y - 10.0, 323.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
@@ -994,11 +1064,17 @@ impl App {
             } else {
                 c.circle(58.0, y, 2.2, Color32::from_gray(110));
             }
-            let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 192.0);
+            let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 192.0-smart_width);
             c.text(68.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(235), H::Left);
-            c.text(297.0, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
+            c.text(297.0-smart_width, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
+            #[cfg(windows)]
+            {
+                let smart = c.hit(270.0, y - 9.0, 31.0, 18.0, ("clip-smart", widget_key)).on_hover_text(crate::tr!("提取待办、翻译或润色","Create task, translate or polish"));
+                c.centered_text(285.5,y,crate::tr!("处理","Tools"),size::TINY,W::Semibold,theme::BLUE,H::Center);
+                if smart.clicked(){self.smart_shelf_text(key.to_owned(), c.ui.ctx());}
+            }
             let tip: String = clip.text.chars().take(400).collect();
-            let r = r.on_hover_text(crate::tr!("{tip}{ellipses}\n点击复制", "{tip}{ellipses}\nClick to copy"; ellipses=if clip.text.chars().count()>400 { "…" } else { "" }));
+            let r = r.on_hover_text(crate::tr!("{tip}{ellipses}\n点击复制，也可拖到其他应用", "{tip}{ellipses}\nClick to copy or drag to another app"; ellipses=if clip.text.chars().count()>400 { "…" } else { "" }));
             let topped = clip.top_order.is_some();
             let top = c.hit(302.0, y - 9.0, 18.0, 18.0, ("clip-top", widget_key)).on_hover_text(if topped {
                 crate::tr!("取消置顶", "Remove from top")
@@ -1059,7 +1135,7 @@ impl App {
         }
     }
 
-    /// 拖入遮罩：流动虚线框 + 跟随光标的柔光 + 上下轻跳的托盘图标。
+    /// 拖入遮罩复用拖放期间的重绘，伙伴接住落下的纸片后轻轻回弹。
     pub(crate) fn drag_overlay(&self, c: &Card) {
         let (x, y, w, h) = (42.0, 31.0, 335.0, 93.0);
         c.fill(x, y, w, h, 12.0, Color32::from_black_alpha(110));
@@ -1069,178 +1145,255 @@ impl App {
             c.clipped(x, y, w, h).glow(px, py, 90.0, Color32::from_rgba_unmultiplied(120, 170, 255, 34));
         }
         c.dashed(x, y, w, h, 12.0, 1.4, Color32::from_white_alpha(230), self.t as f32 * 14.0);
-        let bob = ((self.t * 5.0).sin() as f32 * 0.5 + 0.5) * 3.0;
-        paint::tray(c, 209.5, 64.0, 30.0, bob, theme::WHITE, Color32::from_gray(90));
+        if self.pet_enabled() {
+            let x = 202.5 + self.cursor_local.map_or(0.0, |p| (p.x-209.5).clamp(-110.0,110.0)*0.24);
+            let phase = (self.t*0.95).fract() as f32;
+            let fall = (phase/0.58).min(1.0);
+            let bounce = (phase-0.49).max(0.0);
+            let press = (bounce*17.0).sin()*(-bounce*6.0).exp();
+            let y = 64.0 + 3.6*press;
+            let hand = x+18.0+3.0*(1.0-fall);
+            c.fill(x-23.0,y-12.5,46.0,25.0,12.5,Color32::from_rgb(20,19,30));
+            c.stroke(x-23.0,y-12.5,46.0,25.0,12.5,1.0,Color32::from_white_alpha(90));
+            for d in [-1.0,1.0] {
+                c.fill(x+d*7.0-1.0,y-6.0+fall*2.0,4.0,8.0-3.0*press,2.0,Color32::WHITE);
+                c.fill(x+d*13.0-2.0,y+2.0,4.0,2.0,1.0,Color32::from_rgb(255,130,156));
+            }
+            let paper=c.faded(smoothstep(0.0,0.1,phase)*(1.0-smoothstep(0.56,0.67,phase)));
+            paint::file_glyph(&paper,paint::FileKind::Doc,hand+5.0*(1.0-fall),43.5+26.0*fall*fall,16.0);
+            paint::file_glyph(c,paint::FileKind::Folder,hand,y+9.0,21.0);
+            for d in [-1.0,1.0] {c.circle(hand+d*11.0,y+8.0,3.7,Color32::WHITE);}
+        } else {
+            let bob = ((self.t * 5.0).sin() as f32 * 0.5 + 0.5) * 3.0;
+            paint::tray(c, 209.5, 64.0, 30.0, bob, theme::WHITE, Color32::from_gray(90));
+        }
         c.text(209.5, 98.0, crate::tr!("松手放进置物架", "Release to add to the shelf"), 12.0, W::Semibold, theme::WHITE, H::Center);
     }
 
     // ================= 待办 =================
+    fn todo_row_layout(&self, c: &Card, index: usize) -> TodoRowText {
+        if let Some(item) = self.todos.items.get(index) {
+            TodoRowText::new(c, &item.text, &crate::model::repeat_tag(item.repeat))
+        } else {
+            let task = self.synced_tasks().nth(index - self.todos.items.len()).unwrap();
+            TodoRowText::new(c, &task.title, crate::tr!("只读", "Read only"))
+        }
+    }
+
     pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, _cmds: &mut Vec<Cmd>) {
-        // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
+        let glassy = self.glassy();
+        let bounds = TODO_LIST_RECT;
+        if glassy {
+            paint::glass_chip(c, bounds.min.x, bounds.min.y, bounds.width(), bounds.height(), 12.0, 0.05);
+        } else {
+            c.fill(bounds.min.x, bounds.min.y, bounds.width(), bounds.height(), 12.0, theme::CARD);
+        }
+
+        let can_add = self.editing.is_none();
+        let button = if can_add { c.clone() } else { c.faded(0.45).ghost() };
+        let (add, face) = if glassy {
+            paint::glass_capsule(&button, 326.0, 34.0, 45.0, 18.0, "t-add", 0.16, 0.42)
+        } else {
+            capsule(&button, 326.0, 34.0, 45.0, 18.0, "t-add", theme::BTN, theme::BTN_HOVER)
+        };
+        face.centered_text(348.5, 43.0, crate::tr!("添加", "Add"), size::SMALL, W::Regular, theme::WHITE, H::Center);
+        let compose = !self.adding && can_add && c.hit(128.0, 34.0, 193.0, 18.0, "todo-compose").clicked();
+        if add.clicked() || compose {
+            if self.adding {
+                self.save_todo_input();
+            } else {
+                self.adding = true;
+                self.buf.clear();
+            }
+            self.todo_input_focused = false;
+        }
+        paint::plus(c, 137.0, 43.0, 5.0, theme::GREEN, Color32::BLACK);
+        if self.adding {
+            c.stroke(145.0, 34.0, 176.0, 18.0, 5.0, 1.0, paint::alpha(theme::BLUE, 0.65));
+            if c.live { self.todo_input_rect = Some(c.rect(TODO_TITLE_X, 35.0, 168.0, 17.0)); }
+        } else {
+            c.centered_text(TODO_TITLE_X, 43.0, crate::tr!("记一条待办…", "Add a task…"), size::BODY, W::Regular, theme::GRAY, H::Left);
+        }
+        c.fill(129.0, 54.0, 241.0, 1.0, 0.0, Color32::from_white_alpha(20));
+
         let (done, total) = self.todos.progress(&env.today);
-        let mut order = self.todos.display_order(&env.today);
-        let count = order.len();
-        if let Some(edited) = self.editing { order.retain(|&i| i != edited); }
+        let local_count = self.todos.items.len();
+        let synced_count = self.synced_tasks().count();
+        let done_label = done.to_string();
+        let total_label = format!("/{total}");
+        let width = c.text_w(&done_label, size::HERO, W::Bold) + c.text_w(&total_label, 16.0, W::Regular);
         let pop = self.todo_pop.pos.abs().min(0.4);
-        let hc = c.scaled(60.0, 50.0, 1.0 + pop * 0.25);
-        let w = hc.text(42.0, 61.0, &format!("{done}"), size::HERO, W::Bold, if done > 0 && done == total { theme::GREEN } else { theme::WHITE }, H::Left);
-        hc.text(42.0 + w, 61.0, &format!("/{total}"), size::HERO, W::Bold, theme::WHITE, H::Left);
-        c.text(42.0, 78.0, crate::tr!("已完成", "Done"), size::SMALL, W::Regular, theme::GRAY, H::Left);
+        let hc = c.scaled(42.0, 75.0, (1.0 + pop * 0.25).min(73.0 / width));
+        let complete = done > 0 && done == total;
+        let w = hc.text(42.0, 75.0, &done_label, size::HERO, W::Bold, if complete { theme::GREEN } else { theme::WHITE }, H::Left);
+        hc.text(42.0 + w, 75.0, &total_label, 16.0, W::Regular, theme::GRAY, H::Left);
+        c.text(43.0, 89.0, if synced_count > 0 { crate::tr!("本机已完成", "Local done") } else { crate::tr!("已完成", "Done") }, size::SMALL, W::Regular, theme::GRAY, H::Left);
+        c.fill(43.0, 96.0, 41.0, 3.0, 1.5, Color32::from_white_alpha(44));
+        if done > 0 {
+            c.fill(43.0, 96.0, 41.0 * done as f32 / total as f32, 3.0, 1.5, theme::GREEN);
+        }
 
-        let glassy=self.glassy();
-        let (add, ac) = if glassy {
-            paint::glass_capsule(c,41.0,96.0,74.0,26.0,"t-add",0.16,0.42)
-        } else {
-            capsule(c,41.0,96.0,74.0,26.0,"t-add",theme::BTN,theme::BTN_HOVER)
-        };
-        paint::plus(&ac, 56.0, 109.0, 6.2, theme::WHITE, Color32::BLACK);
-        ac.text(67.0, 112.5, crate::tr!("加一个", "Add"), size::BODY, W::Regular, theme::WHITE, H::Left);
-        let can_edit = !self.todos.items.is_empty() && !self.adding && self.editing.is_none();
-        let ec = if can_edit { c.clone() } else { c.faded(0.45) };
-        let (edit, edc) = if glassy {
-            paint::glass_capsule(&ec,121.0,96.0,68.0,26.0,"t-edit",if can_edit {0.16}else{0.05},0.42)
-        } else {
-            capsule(&ec,121.0,96.0,68.0,26.0,"t-edit",theme::BTN,if can_edit {theme::BTN_HOVER}else{theme::BTN})
-        };
-        if self.todo_choosing{paint::close(&edc,135.0,109.0,3.5,theme::WHITE);}else{paint::pencil(&edc,135.0,109.0,11.0,theme::WHITE);}
-        edc.text(145.0, 112.5, if self.todo_choosing{crate::tr!("取消", "Cancel")}else{crate::tr!("改一下", "Edit")}, size::BODY, W::Regular, theme::WHITE, H::Left);
+        // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
+        let mut order = self.todos.display_order(&env.today);
+        order.extend(local_count..local_count + synced_count);
+        let mut top = 55.0;
+        let cap = 3;
+        // 只测末页的候选项就能确定滚动终点，小列表直接复用这些排版。
+        let tail_start = order.len().saturating_sub(cap);
+        let tail: Vec<_> = order[tail_start..].iter().map(|&i| self.todo_row_layout(c, i)).collect();
+        let overflow = tail_start > 0 || top + tail.iter().map(TodoRowText::height).sum::<f32>() > 123.0;
+        let bottom = if overflow { 115.0 } else { 123.0 };
+        let mut remaining = bottom - top;
+        let fits = tail.iter().rev().take_while(|row| {
+            remaining -= row.height();
+            remaining >= 0.0
+        }).count();
+        self.todo_scroll_max = order.len() - fits;
+        self.todo_first = self.todo_first.min(self.todo_scroll_max);
+        if order.is_empty() {
+            c.centered_text(249.5, 88.0, crate::tr!("今天还没有安排", "No tasks today"), size::SMALL, W::Regular, theme::GRAY, H::Center);
+            return;
+        }
 
-        if glassy {paint::glass_chip(c,196.0,31.0,181.0,93.0,12.0,0.05);}
-        else {c.fill(196.0,31.0,181.0,93.0,12.0,theme::CARD);}
-        let editing = self.adding || self.editing.is_some();
-        if count == 0 && !editing {
-            self.todo_first = 0;
-            self.todo_scroll_max = 0;
-            paint::checklist(c, 286.5, 64.0, 32.0, Color32::from_gray(150), Color32::from_rgb(52, 54, 58));
-            c.text(286.5, 99.0, crate::tr!("今天还没有安排", "No tasks today"), size::SMALL, W::Regular, theme::GRAY, H::Center);
-        } else {
-            if editing {
-                // 输入行（文本框本身由 app::input_field 放置）
-                let y = 46.0;
-                c.fill(203.0, y - 10.0, 167.0, 20.0, 7.0, Color32::from_rgb(34, 34, 38));
-                c.stroke(203.0, y - 10.0, 167.0, 20.0, 7.0, 1.0, paint::alpha(theme::BLUE, 0.7));
-                if self.editing.is_some() {
-                    paint::pencil(c, 212.0, y, 9.0, theme::BLUE);
-                } else {
-                    paint::plus(c, 212.0, y, 5.0, theme::BLUE, Color32::BLACK);
+        let ctx = c.ui.ctx().clone();
+        for (index, &i) in order.iter().enumerate().skip(self.todo_first).take(cap) {
+            let measured;
+            let layout = if index >= tail_start {
+                &tail[index - tail_start]
+            } else {
+                measured = self.todo_row_layout(c, i);
+                &measured
+            };
+            let height = layout.height();
+            if top + height > bottom { break; }
+            if i >= local_count {
+                let task = self.synced_tasks().nth(i - local_count).unwrap();
+                layout.draw_synced(c, task, 136.0, TODO_TITLE_X, top + 9.5);
+                let due = task.due.as_ref().map(|date| crate::tr!("\n截止：{date}", "\nDue: {date}";)).unwrap_or_default();
+                c.hit(127.0, top, 243.0, height, ("todo-synced", i))
+                    .on_hover_text(crate::tr!("{title}\nCalDAV · 只读{due}", "{title}\nCalDAV · Read only{due}"; title=task.title));
+                top += height;
+                continue;
+            }
+            let item = self.todos.items[i].clone();
+            let today_item = item.scheduled_on(&env.today);
+            let y = top + 9.5;
+            let title = c.hit(TODO_TITLE_X - 4.0, top, TODO_TITLE_WIDTH + 5.0, height, ("todo", i, item.text.as_str()));
+            let can_edit = self.editing.is_none() && (!self.adding || self.buf.trim().is_empty());
+            if self.editing != Some(i) {
+                let hover_title = title.clone().on_hover_cursor(egui::CursorIcon::Text);
+                if item.source_image.is_some() {
+                    hover_title.on_hover_text(crate::tr!("{title}\n右键定位原图", "{title}\nRight-click to locate the image";title=item.text));
+                } else if item.is_repeating() {
+                    let repeat = crate::model::repeat_label(item.repeat);
+                    let today = if today_item { "" } else { crate::tr!(" · 今天不用做", " · Not due today") };
+                    hover_title.on_hover_text(format!("{}\n{repeat}{today}", item.text));
+                } else if layout.lines.last().is_some_and(|line| line.ends_with('…')) {
+                    hover_title.on_hover_text(&item.text);
                 }
             }
-            let ctx = c.ui.ctx().clone();
-            let cap = if editing { 2 } else { 3 };
-            let mut top = if editing { 57.0 } else { 35.0 };
-            // 只测末页的候选项就能确定滚动终点，小列表直接复用这些排版。
-            let tail_start = order.len().saturating_sub(cap);
-            let tail: Vec<_> = order[tail_start..].iter().map(|&i| TodoRowText::new(c, &self.todos.items[i])).collect();
-            let overflow = tail_start > 0 || top + tail.iter().map(TodoRowText::height).sum::<f32>() > 123.0;
-            let bottom = if overflow || self.todo_choosing { 110.0 } else { 123.0 };
-            let mut remaining = bottom - top;
-            let fits = tail.iter().rev().take_while(|row| {
-                remaining -= row.height();
-                remaining >= 0.0
-            }).count();
-            self.todo_scroll_max = order.len() - fits;
-            self.todo_first = self.todo_first.min(self.todo_scroll_max);
-            for (index, &i) in order.iter().enumerate().skip(self.todo_first).take(cap) {
-                let measured;
-                let layout = if index >= tail_start {
-                    &tail[index - tail_start]
-                } else {
-                    measured = TodoRowText::new(c, &self.todos.items[i]);
-                    &measured
-                };
-                let height = layout.height();
-                if top + height > bottom { break; }
-                let item = self.todos.items[i].clone();
-                let today_item = item.scheduled_on(&env.today);
-                let y = top + 11.0;
-                let r = c.hit(202.0, top + 1.0, 169.0, height - 2.0, ("todo", i, item.text.as_str()));
-                let (h, _) = c.hover_t(&r);
-                if h > 0.01 {
-                    c.fill(202.0, top + 1.0, 169.0, height - 2.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
+            if title.clicked() && self.editing != Some(i) && (!self.adding || self.buf.trim().is_empty()) {
+                if self.editing.is_some() {
+                    self.save_todo_input();
                 }
-                top += height;
-                let checked = item.done_for(&env.today);
-                let ct = ctx.animate_bool_with_time(egui::Id::new(("todo-check", item.text.as_str())), checked, 0.28);
-                let rc = if today_item { c.clone() } else { c.faded(0.45) };
-                if self.todo_choosing{paint::pencil(c,212.0,y,10.0,theme::BLUE);}else{
-                    rc.ring(212.0, y, 5.2, 1.3, paint::alpha(Color32::from_gray(120), 1.0 - ct));
-                    if ct > 0.0 {
-                        c.circle(212.0, y, 6.0 * anim::ease_out_cubic(ct.min(1.0) / 0.6).min(1.0), theme::GREEN);
-                        paint::check(c, 212.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK);
+                self.editing = Some(i);
+                self.adding = false;
+                self.buf = item.text.clone();
+                self.todo_input_focused = false;
+            }
+            let (hover, _) = c.hover_t(&title);
+            if hover > 0.01 {
+                c.fill(TODO_TITLE_X - 4.0, top, TODO_TITLE_WIDTH + 5.0, height, 5.0, Color32::from_white_alpha((12.0 * hover) as u8));
+            }
+
+            let checked = item.done_for(&env.today);
+            let ct = ctx.animate_bool_with_time(egui::Id::new(("todo-check", i, item.text.as_str())), checked, 0.28);
+            let rc = if today_item { c.clone() } else { c.faded(0.45) };
+            let check = c.hit(127.0, top, 19.0, height, ("todo-check", i)).on_hover_text(
+                if checked { crate::tr!("取消完成", "Mark incomplete") } else { crate::tr!("标为完成", "Mark complete") }
+            );
+            rc.ring(136.0, y, 5.2, 1.3, paint::alpha(Color32::from_gray(120), 1.0 - ct));
+            if ct > 0.0 {
+                c.circle(136.0, y, 6.0 * anim::ease_out_cubic(ct.min(1.0) / 0.6).min(1.0), theme::GREEN);
+                paint::check(c, 136.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK);
+            }
+            let editing_here = self.editing == Some(i);
+            if editing_here {
+                c.stroke(TODO_TITLE_X - 4.0, top + 1.0, TODO_TITLE_WIDTH + 5.0, 17.0, 5.0, 1.0, paint::alpha(theme::BLUE, 0.65));
+                if c.live {
+                    self.todo_input_rect = Some(c.rect(TODO_TITLE_X, top + 1.0, TODO_TITLE_WIDTH, 17.0));
+                }
+            } else {
+                layout.draw(&rc, TODO_TITLE_X, y, if today_item { theme::BLUE } else { theme::GRAY }, ct);
+            }
+
+            let reminder_clicked = if editing_here {
+                let save = c.hit(333.0, y - 9.0, 18.0, 18.0, ("todo-save", i))
+                    .on_hover_text(crate::tr!("保存修改 · 回车", "Save changes · Enter"));
+                paint::check(c, 342.0, y, 8.0, 1.0, 1.5, theme::GREEN);
+                if save.clicked() {
+                    self.save_todo_input();
+                    self.todo_input_rect = None;
+                }
+                false
+            } else {
+                let reminder = c.hit(333.0, y - 9.0, 18.0, 18.0, ("todo-reminder", i)).on_hover_text(
+                    item.reminder_text().map(|due| crate::tr!("提醒：{due} · 点击修改", "Reminder: {due} · Click to edit";)).unwrap_or_else(|| crate::tr!("设置提醒与每周重复（可选）", "Set a reminder and weekly repeat (optional)").into())
+                );
+                let ink = if item.due.is_some() || reminder.hovered() { theme::BLUE } else { theme::GRAY };
+                c.ring(342.0, y, 4.7, 1.1, ink);
+                c.path(&[(342.0, y - 2.5), (342.0, y), (344.3, y + 1.0)], 1.1, ink);
+                reminder.clicked()
+            };
+            let delete = c.hit(353.0, y - 9.0, 17.0, 18.0, ("todo-delete", i)).on_hover_text(crate::tr!("删除待办", "Delete task"));
+            paint::close(c, 361.5, y, 2.4, theme::GRAY);
+            let mut edit_details = false;
+            title.context_menu(|ui| {
+                if let Some(path) = &item.source_image {
+                    if ui.button(crate::tr!("定位原图", "Locate image")).clicked() {
+                        _cmds.push(Cmd::Reveal(path.clone()));
+                        ui.close_menu();
                     }
                 }
-                let repeat_hint = if item.is_repeating() { format!("\n{}{}", crate::model::repeat_label(item.repeat), if today_item { "" } else { crate::tr!(" · 今天不用做", " · Not due today") }) } else { String::new() };
-                r.clone().on_hover_text(format!("{}{}{}",item.text,repeat_hint,item.reminder_text().map(|d|crate::tr!("\n提醒：{d}", "\nReminder: {d}";)).unwrap_or_default()));
-                let tcol = mix(Color32::from_gray(235), Color32::from_gray(110), ct);
-                for (line, text) in layout.lines.iter().enumerate() {
-                    let line_y = y + line as f32 * 12.0;
-                    let tw = rc.text(223.0, line_y + 3.8, text, size::BODY, W::Regular, tcol, H::Left);
-                    if line == 0 && !layout.tag.is_empty() {
-                        rc.text(223.0 + tw + 5.0, y + 3.2, &layout.tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
-                    }
-                    if ct > 0.0 {
-                        c.fill(223.0, line_y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
-                    }
+                if ui.button(crate::tr!("编辑与提醒…", "Edit task and reminder…")).clicked() { edit_details = true; ui.close_menu(); }
+                if ui.button(crate::tr!("取消提醒", "Remove reminder")).clicked() { self.todos.items[i].due = None; self.todos.save(); ui.close_menu(); }
+                if item.source_image.is_some() {
+                    self.shelf_menu_rect=Some(egui::Frame::menu(ui.style()).widget_rect(ui.min_rect()));
                 }
-                if self.todo_choosing{
-                    c.text(366.0,y+3.8,crate::tr!("修改", "Edit"),size::TINY,W::Regular,theme::BLUE,H::Right);
-                    if r.clicked(){self.todo_choosing=false;self.editing=Some(i);self.adding=false;self.buf=item.text.clone();self.todo_input_focused=false;break;}
-                    continue;
+            });
+            if can_edit && (reminder_clicked || edit_details) {
+                self.cancel_edit();
+                self.todo_input_rect = None;
+                if edit_details { self.open_task_dialog(i); } else { self.open_task_reminder(i); }
+                break;
+            }
+            if delete.clicked() {
+                self.todos.items.remove(i);
+                if self.editing == Some(i) {
+                    self.cancel_edit();
+                    self.todo_input_rect = None;
+                } else if let Some(index) = self.editing.as_mut() {
+                    if i < *index { *index -= 1; }
                 }
-                let delete=c.hit(353.0,y-9.0,17.0,18.0,("todo-delete",i)).on_hover_text(crate::tr!("删除待办", "Delete task")).clicked();
-                paint::close(c,361.5,y,2.4,theme::GRAY);
-                let reminder=c.hit(333.0,y-9.0,18.0,18.0,("todo-reminder",i)).on_hover_text(item.reminder_text().map(|due|crate::tr!("提醒：{due} · 点击修改", "Reminder: {due} · Click to edit";)).unwrap_or_else(||crate::tr!("设置提醒与每周重复（可选）", "Set a reminder and weekly repeat (optional)").into()));
-                let reminder_clicked=reminder.clicked();
-                let ink=if item.due.is_some()||reminder.hovered(){theme::BLUE}else{theme::GRAY};
-                c.ring(342.0,y,4.7,1.1,ink);
-                c.path(&[(342.0,y-2.5),(342.0,y),(344.3,y+1.0)],1.1,ink);
-                if reminder_clicked {self.open_task_reminder(i);}
-                let mut edit_this=false;
-                r.context_menu(|ui|{
-                    if ui.button(crate::tr!("编辑与提醒…", "Edit task and reminder…")).clicked(){edit_this=true;ui.close_menu();}
-                    if ui.button(crate::tr!("取消提醒", "Remove reminder")).clicked(){self.todos.items[i].due=None;self.todos.save();ui.close_menu();}
-                });
-                if edit_this {self.open_task_dialog(i);}
-                if delete {
-                    self.todos.items.remove(i);
-                    if let Some(index)=self.editing.as_mut(){if i<*index{*index-=1;}}
-                    self.todos.save();break;
-                }
-                if r.clicked() && !edit_this && !reminder_clicked && !today_item {
+                self.todos.save();
+                break;
+            }
+            if self.editing.is_none() && check.clicked() && !check.double_clicked() {
+                if !today_item {
                     self.say(crate::tr!("{repeat}的待办，今天不用做", "Not due today ({repeat})"; repeat=crate::model::repeat_label(item.repeat)));
-                } else if r.clicked() && !r.double_clicked() && !edit_this && !reminder_clicked {
-                    let now = self.todos.items[i].done_for(&env.today);
+                } else {
                     self.todos.items[i].toggle(&env.today);
                     self.todos.save();
-                    if !now {
+                    if !checked {
                         self.todo_pop.vel += 5.0;
                         self.pet.react(crate::extras::PetState::Happy);
                     }
                 }
             }
-            if self.todo_choosing{
-                c.text(370.0,120.0,if self.todo_scroll_max>0{crate::tr!("点选修改 · 滚轮查看", "Click to edit · Scroll to see more")}else{crate::tr!("点击要修改的事项", "Click a task to edit it")},size::TINY,W::Regular,theme::GRAY,H::Right);
-            }else if overflow {
-                c.text(370.0, 120.0, &crate::tr!("共 {count} 项 · 滚轮查看", "{count} total · Scroll for more";), size::TINY, W::Regular, theme::DIM, H::Right);
-            }
+            top += height;
         }
-
-        if add.clicked() {
-            self.todo_choosing=false;
-            self.todo_first=0;
-            self.adding = true;
-            self.editing = None;
-            self.buf.clear();
-            self.todo_input_focused=false;
-        }
-        if edit.clicked() && can_edit {
-            if count==1 {
-                let i=order[0];
-                self.editing = Some(i);
-                self.adding = false;
-                self.buf = self.todos.items[i].text.clone();
-                self.todo_input_focused=false;
-            }else{self.todo_choosing=!self.todo_choosing;if self.todo_choosing{self.pending.push(Cmd::Focus);}}
+        if overflow {
+            c.text(369.0, 122.0, crate::tr!("滚轮查看", "Scroll"), 9.0, W::Regular, theme::DIM, H::Right);
         }
     }
 

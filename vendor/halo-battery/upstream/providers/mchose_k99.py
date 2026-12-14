@@ -31,7 +31,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
-from .atk_activity import REFRESH, RETRY, KeyboardActivity
+from .atk_activity import RETRY, KeyboardActivity
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -53,6 +53,7 @@ CHECKSUM_AT = 3
 ATTEMPTS = 3
 READ_TIMEOUT_MS = 250
 ATTEMPT_GAP = 0.15
+REFRESH = 120.0
 
 MODELS = {"mchose k99 v3": "MCHOSE K99 V3", "mchose g75 v2": "迈从 G75 V2", "mchose g87 v2": "迈从 G87 V2"}
 KEY = "mchose_k99:3033"
@@ -100,11 +101,13 @@ def parse_reply(r) -> Optional[Tuple[int, bool, int]]:
 
 class MchoseK99Provider(Provider):
     name = "mchose_k99"
+    poll_on_activity = True
 
     def __init__(self, activity=None):
         self._diag: List[str] = []
         self._last: Optional[Tuple[int, bool, float]] = None
         self.activity = activity if activity is not None else KeyboardActivity()
+        self.wake = None
         self._fresh = None
         self._tried = None
         self._paused = None
@@ -123,7 +126,9 @@ class MchoseK99Provider(Provider):
         if d is None:
             return []
         product = (d.get("product_string") or "").strip().casefold().removesuffix(" 2.4g")
-        self._device_name = MODELS.get(product, "迈从 2.4G 键盘")
+        model = MODELS.get(product)
+        self._identity_confirmed = model is not None
+        self._device_name = model or "迈从 2.4G 键盘"
         self._diag.append(f"[{self._device_name}] pid=3837:{PID:04x} "
                           f"'{d.get('product_string') or ''}' "
                           f"iface={d.get('interface_number')} "
@@ -132,6 +137,12 @@ class MchoseK99Provider(Provider):
         # can reach the desktop as input). Only poll shortly after real
         # keyboard input, as the ATK keyboard provider does.
         self.activity.configure([e["path"] for e in infos if e.get("product_id") == PID])
+        if self.wake is not None:
+            self.activity.wake = self.wake
+        now = time.monotonic()
+        if self._fresh is not None and 0 <= now - self._fresh < REFRESH:
+            self._diag.append(f"  cached: next query after {REFRESH - (now - self._fresh):.0f} s")
+            return [self._status()]
         if not self.activity.start() or not self.activity.active():
             if self._paused is not True:
                 log.info("MCHOSE K99 battery polling paused; waiting for keyboard activity")
@@ -141,10 +152,6 @@ class MchoseK99Provider(Provider):
         if self._paused is not False:
             log.info("MCHOSE K99 battery polling resumed after keyboard activity")
         self._paused = False
-        now = time.monotonic()
-        if self._fresh is not None and 0 <= now - self._fresh < REFRESH:
-            self._diag.append(f"  cached: next query after {REFRESH - (now - self._fresh):.0f} s")
-            return [self._status()]
         if self._tried is not None and 0 <= now - self._tried < RETRY:
             self._diag.append("  last query failed; retrying later")
             return [self._idle_status(paused=False)]
@@ -165,9 +172,13 @@ class MchoseK99Provider(Provider):
         assert self._last is not None
         level, charging, _ = self._last
         return DeviceStatus(KEY, self._device_name, level, charging, True, "mchose_k99",
-                            kind="keyboard", wake_on_input=True, charging_known=True)
+                            kind="keyboard", wake_on_input=True, charging_known=True,
+                            ui_params={"daozai_observed": self._fresh})
 
     def _idle_status(self, paused: bool):
+        if self._identity_confirmed:
+            return DeviceStatus(KEY, self._device_name, source=self.name, kind="keyboard",
+                                charging_known=False, ui_params={"daozai_identity_confirmed": True})
         level = self._last[0] if self._last else None
         return DeviceStatus(KEY, self._device_name, level, False, False, "mchose_k99",
                             kind="keyboard", wake_on_input=True,

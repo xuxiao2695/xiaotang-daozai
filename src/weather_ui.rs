@@ -7,18 +7,18 @@ use crate::weather::{self, Kind};
 use eframe::egui::{self, Color32};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-const SUN: Color32 = Color32::from_rgb(255, 196, 72);
+pub(crate) const SUN: Color32 = Color32::from_rgb(255, 196, 72);
 const SUN_CORE: Color32 = Color32::from_rgb(255, 168, 44);
-const SUN_LIGHT: Color32 = Color32::from_rgb(255, 224, 120);
-const MOON: Color32 = Color32::from_rgb(246, 236, 196);
+pub(crate) const SUN_LIGHT: Color32 = Color32::from_rgb(255, 224, 120);
+pub(crate) const MOON: Color32 = Color32::from_rgb(246, 236, 196);
 const CLOUD: Color32 = Color32::from_rgb(238, 242, 250);
 const CLOUD_SHADE: Color32 = Color32::from_rgb(160, 174, 200);
 /// 雾带：深色皮肤下与云几乎同色，单列出来是为了浅色皮肤能换成更实的灰蓝。
 const FOG: Color32 = Color32::from_rgb(228, 234, 244);
 const STORM: Color32 = Color32::from_rgb(184, 192, 214);
 const STORM_SHADE: Color32 = Color32::from_rgb(110, 118, 146);
-const RAIN: Color32 = Color32::from_rgb(96, 170, 255);
-const SNOW: Color32 = Color32::from_rgb(222, 238, 255);
+pub(crate) const RAIN: Color32 = Color32::from_rgb(96, 170, 255);
+pub(crate) const SNOW: Color32 = Color32::from_rgb(222, 238, 255);
 const BOLT: Color32 = Color32::from_rgb(255, 208, 64);
 const NIGHT: Color32 = Color32::from_rgb(150, 160, 255);
 const WARN: Color32 = Color32::from_rgb(255, 166, 77);
@@ -82,7 +82,7 @@ fn pill_temp_text(snapshot: &crate::weather::Snapshot) -> String {
     temp_text(snapshot.temp)
 }
 
-fn temp_text(value: f32) -> String {
+pub(crate) fn temp_text(value: f32) -> String {
     let value = value.round() as i32;
     format!("{value}°")
 }
@@ -194,7 +194,7 @@ fn crescent(c: &Card, cx: f32, cy: f32, s: f32, color: Color32) {
 }
 
 /// 四角星：夜空点缀。
-fn sparkle(c: &Card, x: f32, y: f32, r: f32, color: Color32) {
+pub(crate) fn sparkle(c: &Card, x: f32, y: f32, r: f32, color: Color32) {
     c.poly(&[(x, y - r), (x + r * 0.28, y), (x, y + r), (x - r * 0.28, y)], color);
     c.poly(&[(x - r, y), (x, y - r * 0.28), (x + r, y), (x, y + r * 0.28)], color);
 }
@@ -350,7 +350,7 @@ fn thermo_glyph(c: &Card, x: f32, y: f32, color: Color32) {
     c.seg((x, y - 2.5), (x, y + 2.0), 1.4, color);
 }
 
-fn wind_glyph(c: &Card, x: f32, y: f32, color: Color32) {
+pub(crate) fn wind_glyph(c: &Card, x: f32, y: f32, color: Color32) {
     c.seg((x - 6.0, y - 2.5), (x + 2.0, y - 2.5), 1.3, color);
     c.arc(x + 2.0, y - 4.5, 2.0, FRAC_PI_2, -PI, 1.3, color);
     c.seg((x - 6.0, y + 1.5), (x + 4.0, y + 1.5), 1.3, color);
@@ -358,7 +358,7 @@ fn wind_glyph(c: &Card, x: f32, y: f32, color: Color32) {
 }
 
 /// 日出图形：`rise` 让太阳从地平线后升起（0..1），只画地平线以上的部分。
-fn sunrise_glyph(c: &Card, x: f32, y: f32, rise: f32, color: Color32) {
+pub(crate) fn sunrise_glyph(c: &Card, x: f32, y: f32, rise: f32, color: Color32) {
     c.clipped(x - 8.0, y - 12.0, 16.0, 14.5).ring(x, y + 2.5 - 2.4 * rise, 4.2, 1.4, color);
     c.seg((x - 6.5, y + 2.5), (x + 6.5, y + 2.5), 1.3, color);
     for a in [-2.36_f32, -1.57, -0.79] { c.seg((x + a.cos() * 5.6, y + 2.5 + a.sin() * 5.6), (x + a.cos() * 7.2, y + 2.5 + a.sin() * 7.2), 1.1, color); }
@@ -379,7 +379,7 @@ fn stat_tile(c: &Card, x: f32, y: f32, w: f32, label: &str, value: &str, glyph: 
     c.text(x + 27.0, y + 28.5, &c.fit(value, 11.5, W::Semibold, w - 31.0), 11.5, W::Semibold, theme::WHITE, H::Left);
 }
 
-fn weather_now(env: &Env) -> i64 {
+pub(crate) fn weather_now(env: &Env) -> i64 {
     use chrono::TimeZone;
     let now = chrono::Utc::now().timestamp();
     let Ok(time) = chrono::NaiveDateTime::parse_from_str(&format!("{} {}", env.today, env.clock), "%Y-%m-%d %H:%M:%S") else { return now; };
@@ -662,7 +662,7 @@ fn hero_colors(kind: Kind) -> (Color32, Color32) {
 }
 
 impl App {
-    fn weather_is_stale(&self,snapshot:&weather::Snapshot)->bool {
+    pub(crate) fn weather_is_stale(&self,snapshot:&weather::Snapshot)->bool {
         let (interval,failed)=if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather {(crate::qweather::CURRENT_INTERVAL,self.weather_source.runtime.current_refresh_failed())}else{(weather::INTERVAL,self.weather.failures>=2)};
         failed&&chrono::Utc::now().timestamp()-snapshot.at>interval*2
     }
@@ -686,7 +686,8 @@ impl App {
             }
             if enabled&&!cfg!(test){if let Some(client)=&self.weather_source.client {
                 self.weather_source.runtime.refresh(client,now,false);
-                if self.open && self.page==WEATHER_PAGE && self.weather.hourly_open && !self.weather.solar_open {
+                if self.open && ((self.page==WEATHER_PAGE && !self.weather.solar_open && self.weather.hourly_open)
+                    || (self.page==crate::app::TIME_ISLAND_PAGE && !self.time_island.demo)) {
                     self.weather_source.runtime.refresh_hourly(client,now);
                 }
             }}
@@ -902,8 +903,8 @@ impl App {
 
     /// 常驻胶囊的天气徽标：小图标 + 温度；点击进入天气页。
     pub(crate) fn draw_pill_weather(&mut self, c: &Card, x: f32, layout: &crate::bar_layout::Layout) {
-        let Some(snapshot) = self.weather_pill().cloned() else { return };
-        self.paint_pill_weather(c, x, layout, &snapshot);
+        let Some(snapshot) = self.weather_pill() else { return };
+        self.paint_pill_weather(c, x, layout, snapshot);
         let width = layout.widths[crate::bar_layout::WEATHER];
         let tip = crate::tr!("{} · {}\n更新于 {} · {}", "{} · {}\nUpdated {} · {}"; snapshot.place, snapshot.description(), weather::clock(snapshot.at),self.weather_source.displayed.name());
         // 用 bar_tooltip：常驻胶囊上的提示不能用 on_hover_text，悬浮层会盖住指针、抢走点击。
@@ -952,8 +953,7 @@ impl App {
         if self.weather.solar_open {self.weather.picker_open=false;return;}
         // 地点行「📍 地名 ▾」是城市切换入口：在内容点击区之后注册，优先于「轻点切换日照」；
         // 面板最后注册，命中优先级最高。
-        let snapshot=self.weather.snapshot.clone();
-        let (x,y,w,h)=self.weather_place_trigger(c,snapshot.as_ref());
+        let (x,y,w,h)=self.weather_place_trigger(c,self.weather.snapshot.as_ref());
         let place=c.hit(x,y,w,h,"weather-place").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!("切换城市", "Switch city"));
         let (hover,_)=c.hover_t(&place);
         if hover>0.0 {c.fill(x,y,w,h,h/2.0,Color32::from_white_alpha((hover*14.0) as u8));}
@@ -964,19 +964,11 @@ impl App {
         if c.live && open>0.0 && open<1.0 {ctx.request_repaint();}
     }
 
-    fn page_weather_body(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        let loading = self.weather.loading;
-        let ready=self.weather_can_refresh();
-        header.text(326.0, 23.0, if loading { crate::tr!("更新中", "Updating") } else if ready { crate::tr!("刷新", "Refresh") } else { crate::tr!("稍后刷新", "Try later") }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
-        if header.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text(crate::tr!("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟", "Refresh weather and recheck your location in Auto mode. Wait 30 seconds between requests, or two minutes after an error.")).clicked() && ready {
-            self.weather_refresh();
-        }
-        let footer=WEATHER_H-4.0;
+    pub(crate) fn weather_credit(&self, c:&Card, footer:f32, hourly:bool, cmds:&mut Vec<Cmd>)->f32 {
         let source=self.weather_source.displayed;
         let source_label=if source==crate::weather_source_ui::Provider::Qweather{"QWeather"}else{source.name()};
         let source_w=c.text(404.0,footer,source_label,10.0,W::Regular,theme::GRAY,H::Right);
         if source==crate::weather_source_ui::Provider::Qweather {
-            let hourly=self.weather.hourly_open && !self.weather.solar_open;
             let forecast_at=if hourly {self.weather_source.runtime.hourly_at()} else {self.weather_source.runtime.stamps().1};
             let label=if forecast_at>0{crate::tr!("预报 {}", "Forecast {}";weather::clock(forecast_at))}else{crate::tr!("预报未取得", "Forecast unavailable").into()};
             let interval=if hourly {crate::qweather::CURRENT_INTERVAL} else {crate::qweather::DAILY_INTERVAL};
@@ -993,7 +985,20 @@ impl App {
             cmds.push(Cmd::OpenUrl(source.url().into()));
         }
 
-        let Some(snapshot) = self.weather.snapshot.clone() else {
+        source_w
+    }
+
+    fn page_weather_body(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        let loading = self.weather.loading;
+        let ready=self.weather_can_refresh();
+        header.text(326.0, 23.0, if loading { crate::tr!("更新中", "Updating") } else if ready { crate::tr!("刷新", "Refresh") } else { crate::tr!("稍后刷新", "Try later") }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
+        if header.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text(crate::tr!("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟", "Refresh weather and recheck your location in Auto mode. Wait 30 seconds between requests, or two minutes after an error.")).clicked() && ready {
+            self.weather_refresh();
+        }
+        let footer=WEATHER_H-4.0;
+        let source=self.weather_source.displayed;
+        let source_w=self.weather_credit(c,footer,self.weather.hourly_open && !self.weather.solar_open,cmds);
+        let Some(snapshot) = self.weather.snapshot.as_ref() else {
             let (title, detail) = if loading {
                 (crate::tr!("正在获取当地天气…", "Fetching local weather…"), crate::tr!("首次定位需要几秒钟", "Finding your location may take a few seconds").to_string())
             } else if let Some(error) = &self.weather.error {
@@ -1062,11 +1067,11 @@ impl App {
         // 两个视图交叉淡入，同时轻微缩放，切换有景深感。
         if mix<1.0 {
             let forecast=c.faded((1.0-mix).powi(2)).scaled(209.5,128.0,1.0-0.04*mix).ghost();
-            paint_forecast(&forecast,&snapshot,t,lift,press,self.weather.hourly_open.then(||weather_now(env)));
+            paint_forecast(&forecast,snapshot,t,lift,press,self.weather.hourly_open.then(||weather_now(env)));
         }
         if mix>0.0 {
             let solar=c.faded(mix.powi(2)).scaled(209.5,128.0,0.96+0.04*mix).ghost();
-            paint_sun_times(&solar,&snapshot,weather_now(env),t,if self.weather.solar_open{slide}else{1.0});
+            paint_sun_times(&solar,snapshot,weather_now(env),t,if self.weather.solar_open{slide}else{1.0});
         }
         if let Some((x,y,at))=self.weather.tap {
             let k=(env.t-at) as f32/TAP_FX;

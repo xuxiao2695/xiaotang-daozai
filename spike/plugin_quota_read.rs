@@ -20,16 +20,28 @@ impl Share {
             else { None };
         let name = if account.alias.trim().is_empty() { account.provider.display_name() }
             else { account.alias.as_str() }.chars().take(80).collect::<String>();
-        let safe_snapshot = snapshot.map(|snapshot| json!({
-            "plan": snapshot.plan.chars().take(80).collect::<String>(),
-            "windows": snapshot.windows.iter().take(32).collect::<Vec<_>>(),
-            "extra": snapshot.extra.iter().take(32).collect::<Vec<_>>(),
-            "at": snapshot.at,
-            "relay": snapshot.relay.as_ref().map(|relay| json!({
-                "amounts": relay.amounts.iter().take(32).collect::<Vec<_>>(),
-                "expiresAt": relay.expires_at,
-            })),
-        }));
+        let safe_snapshot = snapshot.map(|snapshot| {
+            let mut value = json!({
+                "plan": snapshot.plan.chars().take(80).collect::<String>(),
+                "windows": snapshot.windows.iter().take(32).collect::<Vec<_>>(),
+                "extra": snapshot.extra.iter().take(32).collect::<Vec<_>>(),
+                "at": snapshot.at,
+                "relay": snapshot.relay.as_ref().map(|relay| json!({
+                    "amounts": relay.amounts.iter().take(32).collect::<Vec<_>>(),
+                    "expiresAt": relay.expires_at,
+                })),
+            });
+            if let Some(details) = snapshot.antigravity.as_ref().filter(|details| !details.groups.is_empty()) {
+                let groups: Vec<_> = details.groups.iter().scan(32, |budget, group| {
+                    if *budget == 0 { return None; }
+                    let count = group.windows.len().min(*budget);
+                    *budget -= count;
+                    Some(json!({"id": group.id, "name": group.name, "windows": &group.windows[..count]}))
+                }).collect();
+                value["groups"] = json!(groups);
+            }
+            value
+        });
         let value = json!({
             "name": name, "provider": account.provider.name(), "snapshot": safe_snapshot,
             "stale": reason.is_some(), "reason": reason,
@@ -105,5 +117,31 @@ fn quota_share_contains_only_safe_snapshot_fields_when_paused() {
     assert_eq!(share.value, json!({
         "name":"自己的账号","provider":"New API","stale":true,"reason":"paused",
         "snapshot":{"plan":"测试套餐","windows":[],"extra":[],"at":42,"relay":null}
+    }));
+}
+
+#[cfg(test)]
+#[test]
+fn quota_share_exposes_antigravity_groups_with_window_states() {
+    use crate::quota::{
+        antigravity::{Details, UsageGroup, UsageWindow},
+        Account, Provider, Snapshot,
+    };
+    let account = Account { provider: Provider::Antigravity, id: "internal-id".into(), enabled: true,
+        alias: String::new(), source: "private-path".into(), slot: None, pinned: false };
+    let window = UsageWindow { id: "3p-5h".into(), label: "Claude 5 小时".into(), seconds: Some(18_000),
+        reset: Some(1_900_000_000), remaining_pct: None, remaining_amount: None, disabled: true };
+    let mut state = crate::quota_ui::State::default();
+    state.rows.insert(account.id.clone(), Ok(Snapshot {
+        antigravity: Some(Details { groups: vec![UsageGroup { id: Some("third_party".into()),
+            name: Some("Claude models".into()), windows: vec![window] }], ..Default::default() }),
+        ..Default::default()
+    }));
+    let share = Share::from_account(&account, &state, true);
+    assert_eq!(share.value["snapshot"]["groups"][0], json!({
+        "id":"third_party", "name":"Claude models", "windows":[{
+            "id":"3p-5h", "label":"Claude 5 小时", "seconds":18000, "reset":1900000000,
+            "remaining_pct":null, "remaining_amount":null, "disabled":true
+        }]
     }));
 }

@@ -95,6 +95,7 @@ from providers import beitong, eightbitdo_ultimate2, flydigi, gamesir, raikiri
 from providers.base import DeviceStatus, Provider
 
 from feedback_receivers import (
+    EdifierHaloSpaceProvider, VgnNeon75Provider,
     AjazzAk820MaxPlusProvider, AjazzAk980V2Provider, AtkN9V2UltraProvider, AtkNanoMProvider,
     AulaF87ProV2DProvider, AulaSc800MaxProvider, DarkrimShadowProvider, EweadnS9Pro103dProvider, EweadnX23Provider, HecateG5MaxProvider,
     HecateG3mProProvider, Incott8kProvider, VgnFalcon3Provider, VgnV87Provider,
@@ -103,7 +104,7 @@ from feedback_receivers import (
     HecateG4mProProvider, HyperXStingerCoreProvider, InphicIn9NearlinkProvider, IpiQiProProvider,
     MachenikeL8MaxProvider, Mchose1015KeyboardProvider, MchoseK7UltraProvider,
     MchoseK7V2UltraPlusProvider, NuphyWh80Provider,
-    RogCetraSpeedNovaProvider, RogDeltaIiProvider, RogFalchionWirelessProvider,
+    RogCetraSpeedNovaProvider, RogDeltaIiProvider, RogFalchionWirelessProvider, SonyPulseExploreProvider,
     ValkyrieVkM5ProProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider,
     VgnDragonfly3TurboPlusProvider, VgnF1V5TurboPlusProvider, VgnF2TurboPlusProvider,
     VgnS99Provider, VgnV87ProV2Provider, VgnV98ProV4AlternateProvider,
@@ -112,7 +113,7 @@ from feedback_receivers import (
 )
 from mchose_a7 import PID as MC_PID, MchoseA7AlternateProvider, MchoseA7Provider, control_collections, product_name
 from mchose_feedback import MchoseG3V2Provider, MchoseV9Pro2Provider
-from mouse_receivers import AtkNanoReceiverProvider, DareuEm905Provider, RapooMt760MiniProvider, RapooVt9AirProvider, VgnF1MobaProvider
+from mouse_receivers import AlienwareAw610mProvider, AtkNanoReceiverProvider, DareuEm905Provider, RapooMt760MiniProvider, RapooVt9AirProvider, VgnF1MobaProvider
 from regional_receivers import EweadnX87Provider, MchoseG3AProvider, Wave75Provider
 
 
@@ -267,6 +268,7 @@ PROVIDERS = (
     BlackSharkMtkProvider,
     IRocksProvider,
     SonyInzoneHidProvider,
+    SonyPulseExploreProvider,
     SonyH9IIProvider,
     AtkNearlinkProvider,
     FinalmouseProvider,
@@ -295,6 +297,7 @@ PROVIDERS = (
     AkkoS9Provider,
     LogitechG325Provider,
     JblQuantum350Provider,
+    AlienwareAw610mProvider,
     DareuEm905Provider,
     RapooMt760MiniProvider,
     RapooVt9AirProvider,
@@ -310,6 +313,8 @@ PROVIDERS = (
     MchoseV9Pro2Provider,
     MachenikeL8MaxProvider,
     VgnDragonfly3ProProvider,
+    VgnNeon75Provider,
+    EdifierHaloSpaceProvider,
     DareuEk87ProProvider,
     IpiQiProProvider,
     VgnDragonfly3SeProvider,

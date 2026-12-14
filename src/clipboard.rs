@@ -38,6 +38,10 @@ impl History {
     /// 新内容放到最近复制的第一条，同样的文字保留原有固定和置顶状态。
     pub fn push(&mut self, text: &str, at: &str) -> bool {
         if text.trim().is_empty() || text.chars().count() > MAX_CHARS { return false; }
+        // 复制的整段内容像常见 API 密钥时，不写入普通文本历史。
+        if text.trim().strip_prefix("sk-").is_some_and(|key| {
+            key.len() >= 24 && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) { return false; }
         let item = match self.position(text) {
             Some(0) => return false,
             Some(i) => Clip { at: at.to_string(), ..self.items.remove(i) },
@@ -347,6 +351,17 @@ mod tests {
             if !stop_first {std::thread::sleep(std::time::Duration::from_millis(200));stop.request();}
             finished.recv_timeout(std::time::Duration::from_secs(3)).expect("监听线程应在停止后退出");
         }
+    }
+
+    #[test]
+    fn clipboard_skips_likely_api_keys_without_losing_normal_text() {
+        let mut h = History::default();
+        let key = format!("sk-{}", "a1".repeat(16));
+        assert!(!h.push(&format!(" {key}\n"), "10:00"));
+        assert!(!h.push(&format!("sk-proj-{}", "Ab_c-d".repeat(16)), "10:00"));
+        assert!(h.items.is_empty() && h.version==0);
+        assert!(h.push("sk-123", "10:00"));
+        assert!(h.push("sk-开头的文本不会被忽略", "10:01"));
     }
 
     #[test]

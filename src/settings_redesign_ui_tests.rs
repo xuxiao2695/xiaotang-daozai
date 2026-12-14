@@ -199,12 +199,15 @@ fn click_through_settings_can_toggle_interaction_and_save_the_key() {
         let _ = h.ctx.run(Default::default(), |ctx| h.app.settings_ui(ctx, false));
         output.lock().unwrap().take().unwrap()
     };
-    let label = |frame: &egui::FullOutput, text: &str| {
+    let visible_label = |frame: &egui::FullOutput, text: &str| {
         frame.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(t) if t.galley.text() == text
                 && shape.clip_rect.contains_rect(t.visual_bounding_rect()) => Some(t.visual_bounding_rect().center()),
             _ => None,
-        }).unwrap_or_else(|| panic!("通用设置里找不到 {text}"))
+        })
+    };
+    let label = |frame: &egui::FullOutput, text: &str| {
+        visible_label(frame, text).unwrap_or_else(|| panic!("通用设置里找不到 {text}"))
     };
     let click = |h: &mut H, pos| {
         for pressed in [true, false] {
@@ -225,7 +228,17 @@ fn click_through_settings_can_toggle_interaction_and_save_the_key() {
         }).expect("鼠标穿透开关应出现在通用设置")
     };
     let _ = frame(&mut h);
-    let general = frame(&mut h);
+    let mut general = frame(&mut h);
+    for _ in 0..16 {
+        let title = crate::tr!("鼠标穿透", "Mouse click-through");
+        if visible_label(&general, title).is_some_and(|pos| pos.y < 330.0) { break; }
+        *events.lock().unwrap() = vec![
+            egui::Event::PointerMoved(egui::pos2(480.0, 300.0)),
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -85.0), modifiers: egui::Modifiers::NONE },
+        ];
+        general = frame(&mut h);
+    }
+    general = frame(&mut h);
     assert!(h.app.active_mouse_passthrough_key().is_none());
     let enabled = click(&mut h, toggle(&general));
     assert_eq!(h.app.active_mouse_passthrough_key().map(|key| key.name()), Some("Alt"));
@@ -358,7 +371,7 @@ fn merged_switches_keep_enabled_users_unchanged(){
 #[test]
 fn merged_mail_switch_keeps_last_page_behavior(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.frame(vec![]);
-    h.app.settings.visible_pages=[false;11];h.app.settings.visible_pages[crate::app::MAIL_PAGE]=true;
+    h.app.settings.visible_pages.fill(false);h.app.settings.visible_pages[crate::app::MAIL_PAGE]=true;
     h.app.settings.mail_enabled=false;
     h.app.migrate_merged_switches();
     assert!(h.app.settings.visible_pages[crate::app::MAIL_PAGE]);
@@ -375,6 +388,7 @@ fn settings_old_tab_numbers_open_merged_pages(){
     assert_eq!(group(6),"消息提醒");assert_eq!(group(7),"邮箱");assert_eq!(group(8),"日程");
     assert_eq!(group(0),"通用");assert_eq!(group(13),"外观");assert_eq!(group(14),"位置");
     assert_eq!(group(10),"页面管理");assert_eq!(group(9),"关于");
+    assert_eq!(group(19),"时光岛");
 }
 
 /// 每个分页都能正常绘制（含功能关闭时的提示），不会因为挪动布局而崩溃。
@@ -383,9 +397,9 @@ fn settings_every_tab_renders_with_modules_on_and_off(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for on in [true,false] {
         let mut h=H::new();h.app.open_settings();h.ctx.set_embed_viewports(true);
-        if !on {for page in 0..9 {if page!=crate::app::MUSIC_PAGE {h.app.settings.visible_pages[page]=false;}}}
+        if !on {for page in 0..crate::app::PAGE_NAMES.len() {if page!=crate::app::MUSIC_PAGE {h.app.settings.visible_pages[page]=false;}}}
         if on {h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);}
-        for tab in 0..=16 {
+        for tab in (0..=16).chain([crate::extras::SETTINGS_TAB_TIME_ISLAND]) {
             h.app.settings_tab=tab;
             for _ in 0..2 {let _=h.ctx.run(egui::RawInput::default(),|ctx|h.app.settings_ui(ctx,false));}
             assert_eq!(h.app.settings_tab,tab,"绘制分页 {tab} 不应自行跳转");
@@ -393,7 +407,7 @@ fn settings_every_tab_renders_with_modules_on_and_off(){
     }
 }
 
-/// 设置窗口拉到最小（600×450）时，侧栏 13 项都在可见区内，「关于」不会被挤出去。
+/// 设置窗口拉到最小（600×450）时，天气、时光岛和「关于」仍在可见区内。
 #[test]
 fn settings_sidebar_keeps_about_visible_at_minimum_height(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
@@ -407,7 +421,7 @@ fn settings_sidebar_keeps_about_visible_at_minimum_height(){
     });
     for _ in 0..3 {let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));}
     let frame=output.lock().unwrap().take().unwrap();
-    for label in ["通用","天气","关于"] {
+    for label in ["通用","天气","时光岛","关于"] {
         let rect=frame.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==label && t.pos.x<180.0=>Some(t.visual_bounding_rect()),_=>None})
             .unwrap_or_else(||panic!("侧栏缺少 {label}"));
         assert!(rect.bottom()<=450.0,"{label} 超出窗口底部：{rect:?}");

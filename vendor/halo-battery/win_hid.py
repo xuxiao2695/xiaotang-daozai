@@ -8,6 +8,7 @@ from ctypes import wintypes
 
 from halo.hid_transport import MetadataApi, _HIDP_CAPS
 from halo.native_io import WindowsApi
+from providers.rapoo_models import PASSIVE_VT, RAPOO_VID
 
 
 USB_INSTANCE = re.compile(r"USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\[^\\\x00]+", re.IGNORECASE)
@@ -251,7 +252,7 @@ class WindowsHid:
                 )
                 in_len, out_len = io_lengths
                 rapoo_passive_vt_report_verified = (
-                    attributes.vendor == 0x24AE and attributes.product in (0x1411, 0x1412, 0x1417, 0x1421, 0x1452, 0x1466) and usage == (0xFF00, 2)
+                    attributes.vendor == RAPOO_VID and attributes.product in PASSIVE_VT and usage == (0xFF00, 2)
                     and 13 <= in_len <= 64 and _report_verified(dll, preparsed, 0, 7, in_len)
                 )
                 rapoo_vt9_mini_report_verified = (
@@ -259,6 +260,15 @@ class WindowsHid:
                     and 7 <= in_len <= 64 and _report_verified(dll, preparsed, 0, 0xBB, in_len)
                 )
                 feature_len = caps.FeatureReportByteLength
+                vgn_neon75_report_verified = (
+                    vid_pid == (0x3151, 0x5038) and usage == (0xFFFF, 2) and feature_len == 65
+                    and _report_verified(dll, preparsed, 2, 0, feature_len)
+                )
+                sony_pulse_explore_verified = (
+                    vid_pid == (0x054C, 0x0ECC) and usage == (0xFF01, 0x0020)
+                    and io_lengths == (64, 0) and feature_len == 64
+                    and _report_verified(dll, preparsed, 2, 0xB0, feature_len)
+                )
                 rog_cetra_report_verified = (
                     vid_pid == (0x0B05, 0x1AD3) and usage == (0xFF00, 1)
                     and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
@@ -396,6 +406,8 @@ class WindowsHid:
                 "rog_delta_ii_report_verified": rog_delta_ii_report_verified,
                 "rog_falchion_wireless_report_verified": rog_falchion_wireless_report_verified,
                 "rapoo_passive_vt_report_verified": rapoo_passive_vt_report_verified,
+                "sony_pulse_explore_verified": sony_pulse_explore_verified,
+                "vgn_neon75_report_verified": vgn_neon75_report_verified,
                 "rapoo_vt9_mini_report_verified": rapoo_vt9_mini_report_verified,
                 "rog_cetra_report_verified": rog_cetra_report_verified,
                 "xiaomi_mouse_4_pro_report_verified": xiaomi_mouse_4_pro_report_verified,

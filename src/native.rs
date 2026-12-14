@@ -13,7 +13,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use crate::model::MousePassthroughKey;
+use crate::model::{KeyCombination, MousePassthroughKey};
 use crate::poll_clock::PollClock;
 use crate::window_bounds::{preserve_overlap, WindowBounds};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -21,6 +21,7 @@ use windows::Win32::Graphics::Gdi::{CombineRgn, CreatePolygonRgn, CreateRectRgn,
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetCapture, ReleaseCapture, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -28,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 mod capture;
 
 const SUBCLASS_ID: usize = 0x4E55_5341; // "DAOZAI"
+const ISLAND_HOTKEY_IDS: [i32; 2] = [0x4440, 0x4441];
 #[allow(dead_code)]
 const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
 
@@ -67,6 +69,8 @@ static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static FG_CONTEXT: std::cell::RefCell<Option<eframe::egui::Context>> = const { std::cell::RefCell::new(None) };
     static CLICK_THROUGH_HOLD: std::cell::Cell<ClickThroughHold> = std::cell::Cell::new(ClickThroughHold::default());
+    static ISLAND_HOTKEY: std::cell::Cell<Option<(HWND, i32, KeyCombination)>> = const { std::cell::Cell::new(None) };
+    static ISLAND_HOTKEY_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGE_WHEEL_TARGET: std::cell::Cell<Option<(HWND,RECT)>> = const { std::cell::Cell::new(None) };
     static RESIZING_CROP: std::cell::Cell<Option<(HWND,bool)>> = const { std::cell::Cell::new(None) };
 }
@@ -463,6 +467,13 @@ unsafe extern "system" fn subclass(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if msg == WM_HOTKEY && ISLAND_HOTKEY.get().is_some_and(|(owner, id, _)| owner == hwnd && wp.0 == id as usize) {
+        ISLAND_HOTKEY_PRESSED.set(!ISLAND_HOTKEY_PRESSED.get());
+        FG_CONTEXT.with_borrow(|context| {
+            if let Some(context) = context { context.request_repaint_of(eframe::egui::ViewportId::ROOT); }
+        });
+        return LRESULT(0);
+    }
     if msg==WM_NCCALCSIZE && wp.0!=0 && lp.0!=0
         && RESIZING_CROP.get().is_some_and(|(window,_)|window==hwnd)
     {
@@ -754,6 +765,21 @@ impl ShapeAlpha {
 
 impl Window {
     pub fn hwnd(&self)->HWND {self.hwnd}
+
+    pub fn set_island_hotkey(&self, key: Option<&str>) -> bool {
+        let shortcut = match key {
+            Some(key) => match KeyCombination::parse_island(key) {
+                Some(shortcut) => Some(shortcut),
+                None => return false,
+            },
+            None => None,
+        };
+        set_island_hotkey(self.hwnd, shortcut)
+    }
+
+    pub fn take_island_hotkey(&self) -> bool {
+        ISLAND_HOTKEY_PRESSED.replace(false)
+    }
 
     pub fn capture_exclusion_supported() -> bool { capture::supported() }
 
@@ -1444,8 +1470,33 @@ impl Window {
     }
 }
 
+fn set_island_hotkey(hwnd: HWND, shortcut: Option<KeyCombination>) -> bool {
+    let previous = ISLAND_HOTKEY.get().filter(|(owner, _, _)| *owner == hwnd);
+    if previous.map(|(_, _, key)| key) == shortcut { return true; }
+    let next = shortcut.map(|shortcut| {
+        let [first, second] = ISLAND_HOTKEY_IDS;
+        let id = if previous.is_some_and(|(_, id, _)| id == first) { second } else { first };
+        (hwnd, id, shortcut)
+    });
+    // 先确认新键可以注册，失败时保留正在使用的旧键。
+    if let Some((_, id, key)) = next {
+        let modifiers = HOT_KEY_MODIFIERS(u32::from(key.modifiers)) | MOD_NOREPEAT;
+        if unsafe { RegisterHotKey(hwnd, id, modifiers, u32::from(key.key)) }.is_err() { return false; }
+    }
+    if let Some((_, id, _)) = previous {
+        if unsafe { UnregisterHotKey(hwnd, id) }.is_err() {
+            if let Some((_, id, _)) = next { let _ = unsafe { UnregisterHotKey(hwnd, id) }; }
+            return false;
+        }
+    }
+    ISLAND_HOTKEY.set(next);
+    ISLAND_HOTKEY_PRESSED.set(false);
+    true
+}
+
 impl Drop for Window {
     fn drop(&mut self) {
+        set_island_hotkey(self.hwnd, None);
         self.set_page_scroll_area(None,1.0);
         if CLICK_THROUGH_HOLD.get().hwnd == self.hwnd {
             CLICK_THROUGH_HOLD.set(ClickThroughHold::default());
@@ -1464,6 +1515,39 @@ impl Drop for Window {
 mod tests {
     use super::*;
     static NATIVE_STATE_LOCK:Mutex<()>=Mutex::new(());
+
+    #[test]
+    fn island_hotkey_rebind_preserves_old_shortcut_on_conflict() {
+        let _guard = NATIVE_STATE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe {
+            let create_window = || CreateWindowExW(WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None,
+                WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            let hwnd = create_window();
+            let other = create_window();
+            SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, 0).unwrap();
+            let first = KeyCombination::parse_island("Ctrl+Alt+Shift+F9").unwrap();
+            let second = KeyCombination::parse_island("Ctrl+Alt+Shift+F10").unwrap();
+            assert!(set_island_hotkey(hwnd, Some(first)));
+            let (_, old_id, _) = ISLAND_HOTKEY.get().unwrap();
+            let blocked_id = 0x4442;
+            let modifiers = HOT_KEY_MODIFIERS(u32::from(second.modifiers));
+            RegisterHotKey(other, blocked_id, modifiers, u32::from(second.key)).unwrap();
+            assert!(!set_island_hotkey(hwnd, Some(second)));
+            SendMessageW(hwnd, WM_HOTKEY, WPARAM(old_id as usize), LPARAM(0));
+            assert!(ISLAND_HOTKEY_PRESSED.replace(false));
+
+            UnregisterHotKey(other, blocked_id).unwrap();
+            assert!(set_island_hotkey(hwnd, Some(second)));
+            let (_, new_id, _) = ISLAND_HOTKEY.get().unwrap();
+            SendMessageW(hwnd, WM_HOTKEY, WPARAM(old_id as usize), LPARAM(0));
+            assert!(!ISLAND_HOTKEY_PRESSED.get());
+            SendMessageW(hwnd, WM_HOTKEY, WPARAM(new_id as usize), LPARAM(0));
+            assert!(ISLAND_HOTKEY_PRESSED.replace(false));
+            assert!(set_island_hotkey(hwnd, None));
+            DestroyWindow(other).unwrap();
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
 
     #[test]
     fn collapsed_pill_wakes_at_the_docked_edge_outside_the_native_outline() {

@@ -2,6 +2,54 @@ use super::*;
 
 #[cfg(windows)]
 #[test]
+fn christmas_desktop_and_island_snow_are_independent() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("daozai-christmas-{}", std::process::id()));
+    let dir = root.join("package");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(COVER_FILE), include_bytes!("examples/payday/cover.png"))?;
+    fs::write(dir.join("main.js"), "function refresh() { return {status:{state:'idle',label:'圣诞桌面'}}; }")?;
+    let manifest = json!({
+        "id": CHRISTMAS_PLUGIN, "name": "圣诞桌面", "author": "小唐", "version": "1.2.1",
+        "api": 2, "runtime": "js", "entry": "main.js", "cover": COVER_FILE,
+        "owner": "status", "capabilities": ["status.page", "settings", "appearance.christmas"],
+        "dataVersion": 1, "permissions": {}, "settings": [
+            {"key": "desktop-snow", "label": "桌面落雪", "type": "switch", "default": "true"},
+            {"key": "island-snow", "label": "岛仔积雪", "type": "switch", "default": "false"}
+        ],
+    });
+    let mut invalid = manifest.clone();
+    invalid["id"] = json!("example.snow");
+    assert!(Manifest::decode(&invalid.to_string()).is_err());
+    let path = dir.join("plugin.json");
+    fs::write(&path, manifest.to_string())?;
+    let mut host = LocalPlugins::open(root.join("installed"));
+    host.install(&path)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    host.enable(CHRISTMAS_PLUGIN, true)?;
+    assert_eq!(host.christmas_effects(), (true, false));
+
+    let mut values = host.installed(CHRISTMAS_PLUGIN)?.values;
+    values.insert("island-snow".into(), "true".into());
+    host.save(CHRISTMAS_PLUGIN, values.clone())?;
+    assert_eq!(host.christmas_effects(), (true, true));
+    values.insert("desktop-snow".into(), "false".into());
+    host.save(CHRISTMAS_PLUGIN, values)?;
+    assert_eq!(host.christmas_effects(), (false, true));
+    host.set_status_page_enabled(CHRISTMAS_PLUGIN, false)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    host.set_status_page_enabled(CHRISTMAS_PLUGIN, true)?;
+    host.enable(CHRISTMAS_PLUGIN, false)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    host.enable(CHRISTMAS_PLUGIN, true)?;
+    assert_eq!(host.christmas_effects(), (false, true));
+    host.uninstall(CHRISTMAS_PLUGIN, false)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn selection_event_requires_grant_and_only_reaches_the_active_plugin() -> Result<()> {
     use plugin_selection::{Shortcut, MAX_AGE};
 
@@ -605,6 +653,159 @@ mod test_market {
         settle_market(&mut host);
         assert!(host.notice.contains("更新失败"));
         assert_eq!(fs::read(host.path(ID))?, disabled);
+        Ok(())
+    }
+
+    #[test]
+    fn market_file_permission_update_waits_for_consent_and_preserves_data() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let mut host = LocalPlugins::open(fixture.root.join("installed"));
+        fixture.install(&mut host)?;
+        let mut old = host.installed(ID)?;
+        old.enabled = true;
+        let setting = old.package.as_ref().unwrap().manifest.settings[0].key.clone();
+        old.values.insert(setting.clone(), "保留的课程".to_owned());
+        old.storage = json!({"saved": ["existing data"]});
+        host.put(ID, old)?;
+        let previous = fs::read(host.path(ID))?;
+
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&fixture.manifest_path)?)?;
+        manifest["permissions"] = json!({"source.read": "file"});
+        fs::write(&fixture.manifest_path, serde_json::to_vec(&manifest)?)?;
+        fixture.publish("1.2.0", false)?;
+        host.refresh_market_catalog()?;
+
+        host.market_action(false, ID)?;
+        settle_market(&mut host);
+        assert_eq!(host.market_file_update().map(|(_, v)| v), Some("1.2.0"));
+        assert!(host.market_busy());
+        assert_eq!(fs::read(host.path(ID))?, previous);
+        host.resolve_market_file_update(false);
+        assert_eq!(fs::read(host.path(ID))?, previous);
+        assert_eq!(status(&host), MarketStatus::Update);
+
+        host.market_action(false, ID)?;
+        settle_market(&mut host);
+        host.enable(ID, false)?;
+        assert!(host.market_file_update().is_none());
+        host.resolve_market_file_update(true);
+        assert!(!host.records[ID].enabled);
+        assert_eq!(status(&host), MarketStatus::Update);
+        host.enable(ID, true)?;
+
+        host.market_action(false, ID)?;
+        settle_market(&mut host);
+        let catalog = host.market_catalog(false).unwrap();
+        let mut changed = (*catalog).clone();
+        changed.entries[0].sha256 = "0".repeat(64);
+        host.market_catalog = Some(std::sync::Arc::new(changed));
+        host.resolve_market_file_update(true);
+        assert_eq!(status(&host), MarketStatus::Update);
+        assert_eq!(host.records[ID].package.as_ref().unwrap().manifest.version, "1.0.0");
+        host.market_catalog = Some(catalog);
+
+        host.market_action(false, ID)?;
+        settle_market(&mut host);
+        host.resolve_market_file_update(true);
+        assert_eq!(status(&host), MarketStatus::Installed);
+        let restored = LocalPlugins::open(fixture.root.join("installed"));
+        let record = restored.installed(ID)?;
+        assert!(record.enabled);
+        assert_eq!(record.values[&setting], "保留的课程");
+        assert_eq!(record.storage, json!({"saved": ["existing data"]}));
+        assert_eq!(record.source_kind(), Some(SourceKind::File));
+        assert!(record.source_grant().is_none());
+
+        // A new version with unchanged permissions does not ask again.
+        fixture.publish("1.2.1", false)?;
+        host.refresh_market_catalog()?;
+        host.market_action(false, ID)?;
+        settle_market(&mut host);
+        assert!(host.market_file_update().is_none());
+        assert_eq!(status(&host), MarketStatus::Installed);
+
+        // Changing the existing permission to another source kind stays blocked.
+        manifest["permissions"] = json!({"source.read": "loopback"});
+        fs::write(&fixture.manifest_path, serde_json::to_vec(&manifest)?)?;
+        fixture.publish("1.3.0", false)?;
+        host.refresh_market_catalog()?;
+        host.market_action(false, ID)?;
+        settle_market(&mut host);
+        assert!(host.market_file_update().is_none());
+        assert!(host.notice.contains("更新失败"));
+        assert_eq!(host.records[ID].package.as_ref().unwrap().manifest.version, "1.2.1");
+        Ok(())
+    }
+
+    #[test]
+    fn file_source_fallback_renders_without_grant_and_on_read_failure() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&fixture.manifest_path)?)?;
+        manifest["owner"] = json!("status");
+        manifest["capabilities"] = json!(["status.page", "settings"]);
+        manifest["permissions"] = json!({"source.read": "file"});
+        fs::write(fixture.manifest_path.with_file_name("main.js"), r#"
+            function refresh(input) {
+                return {status:{state:"idle",label:"Manual course",summary:input.source.status}};
+            }
+        "#)?;
+        let render = |manifest: &Value, source: SourceInput| -> Result<Output> {
+            fs::write(&fixture.manifest_path, manifest.to_string())?;
+            Package::read(&fixture.manifest_path)?.render_input(
+                &Values::default(), &Value::Null, "2026-12-14", source, Call::Refresh,
+            )
+        };
+        assert!(render(&manifest, SourceInput::Unconfigured)?.status.is_none());
+        assert!(render(&manifest, SourceInput::Offline)?.status.is_none());
+
+        manifest["sourceFileOptional"] = json!(true);
+        for (source, expected) in [
+            (SourceInput::Unconfigured, "unconfigured"),
+            (SourceInput::Offline, "offline"),
+            (SourceInput::Ready { text: String::new() }, "ready"),
+        ] {
+            let output = render(&manifest, source)?;
+            assert_eq!(output.status.and_then(|s| s.summary).as_deref(), Some(expected));
+        }
+        let mut host = LocalPlugins::open(fixture.root.join("installed"));
+        host.install(&fixture.manifest_path)?;
+        host.enable(ID, true)?;
+        settle(&mut host, "2026-12-14");
+        assert!(host.installed(ID)?.source_grant().is_none());
+        assert_eq!(
+            host.status_page(ID).and_then(|(_, page, _)| page?.summary.as_deref()),
+            Some("unconfigured"),
+        );
+
+        let selected = fixture.root.join("courses.ics");
+        fs::write(&selected, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")?;
+        host.set_source_grant(ID, Some(source_read::grant_file(&selected)?))?;
+        settle(&mut host, "2026-12-14");
+        assert_eq!(
+            host.status_page(ID).and_then(|(_, page, _)| page?.summary.as_deref()),
+            Some("ready"),
+        );
+
+        fs::remove_file(&selected)?;
+        host.next.remove(ID);
+        settle(&mut host, "2026-12-14");
+        assert_eq!(
+            host.status_page(ID).and_then(|(_, page, _)| page?.summary.as_deref()),
+            Some("offline"),
+        );
+
+        host.set_source_grant(ID, None)?;
+        settle(&mut host, "2026-12-14");
+        assert!(host.installed(ID)?.source_grant().is_none());
+        assert_eq!(
+            host.status_page(ID).and_then(|(_, page, _)| page?.summary.as_deref()),
+            Some("unconfigured"),
+        );
+
+        manifest["permissions"] = json!({"source.read": "loopback"});
+        assert!(Manifest::decode(&manifest.to_string()).is_err());
+        manifest["permissions"] = json!({});
+        assert!(Manifest::decode(&manifest.to_string()).is_err());
         Ok(())
     }
 

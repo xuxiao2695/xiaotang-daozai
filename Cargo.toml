@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.6.75"
+version = "0.6.77"
 edition = "2021"
 license = "MIT"
 description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
@@ -97,6 +97,7 @@ windows = { version = "0.58", features = [
   "Wdk_Graphics_Direct3D", "Win32_Graphics_Dxgi", "Win32_System_Performance", "Wdk_System_SystemInformation", "Win32_System_ProcessStatus",
   "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",
   "Win32_Security",
   "Win32_Security_Cryptography",
@@ -115,13 +116,14 @@ windows = { version = "0.58", features = [
   "Win32_System_Diagnostics_Debug",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
-  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController",
   "Win32_UI_Input_Ime", "Win32_UI_TextServices",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
   "Media_Control",
+  "Media_Ocr", "Graphics_Imaging", "Data_Pdf", "Globalization", "Storage",
   "Foundation",
   "Foundation_Collections",
   "Storage_Streams",
@@ -137,7 +139,7 @@ windows = { version = "0.58", features = [
   "Win32_Devices_Properties",
   "Win32_Devices_Bluetooth",
   "Devices_Bluetooth", "Devices_Enumeration", "Devices_Bluetooth_GenericAttributeProfile",
-  "Devices_Bluetooth_Advertisement", "implement",
+  "Devices_Bluetooth_Advertisement", "Devices_Power", "Gaming_Input", "implement",
 ] }
 windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Devices_Display", "Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
 # v0.5.5 邮件：IMAP 走系统 TLS，凭据进 Windows 凭据管理器。

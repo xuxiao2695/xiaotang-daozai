@@ -44,6 +44,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "quota.read", runtime: "js", role: Role::Helper },
     Capability { name: "status.page", runtime: "js", role: Role::Output(Surface::StatusPage) },
     Capability { name: "status.canvas", runtime: "js", role: Role::CanvasOutput },
+    Capability { name: "appearance.christmas", runtime: "js", role: Role::Helper },
     Capability { name: "island.pinned", runtime: "js", role: Role::Output(Surface::IslandPinned) },
     Capability { name: "settings", runtime: "*", role: Role::Helper },
     Capability { name: "timer", runtime: "js", role: Role::Helper },

@@ -1,4 +1,4 @@
-use super::{Metric, Process, Reading, Volume, LIST_LEN};
+use super::{Metric, Process, ProcessPresentation, Reading, Volume, LIST_LEN};
 use ::windows::core::{w, PCWSTR};
 use ::windows::Wdk::Graphics::Direct3D::*;
 use ::windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 mod cpu_native;
 mod cpu_temperature;
-pub(crate) use cpu_native::start_cpu_probe;
+pub(super) use cpu_native::pause_probe;
+pub(crate) use cpu_native::{start_cpu_probe, NATIVE_CPU_AVAILABLE};
 mod gpu_power;
 
 type Interfaces = HashMap<u64, [u64; 2]>;
@@ -41,8 +42,8 @@ pub(super) struct Sampler {
     /// 上一次的程序处理器时间（按进程号和创建时间区分），只在展开页打开时保留。
     processes: Option<(Instant, HashMap<(usize, i64), (i64, u64)>)>,
     process_buffer: Vec<u64>,
-    /// 程序图标，按小写名称缓存；取不到也记下，免得每秒重试。
-    icons: HashMap<String, Option<std::sync::Arc<eframe::egui::ColorImage>>>,
+    /// 只查榜单上的程序，按进程身份缓存文件名、描述和图标。
+    presentations: HashMap<(usize, i64), ProcessPresentation>,
     volumes: Option<(Instant, Vec<Volume>)>,
 }
 
@@ -139,6 +140,10 @@ impl Sampler {
             let mut programs: HashMap<String, Process> = HashMap::new();
             let mut biggest: HashMap<String, u64> = HashMap::new();
             let mut times = HashMap::with_capacity(table.len());
+            // 同一次快照内核对系统父进程，普通程序即使同名也沿用它自己的文件描述。
+            let system_parents: HashMap<_, _> = table.iter().filter_map(|entry| {
+                system_child(entry.name.as_str()).map(|child| (entry.pid, (entry.created, child)))
+            }).collect();
             for entry in table {
                 let (cpu, io) = match (&self.processes, elapsed) {
                     (Some((_, prev)), Some(secs)) if secs > 0. && secs <= 5. => match prev.get(&(entry.pid, entry.created)) {
@@ -151,19 +156,22 @@ impl Sampler {
                     _ => (0., 0.),
                 };
                 times.insert((entry.pid, entry.created), (entry.cpu, entry.io));
-                let program = programs.entry(entry.name.to_lowercase()).or_insert_with(|| Process {
-                    name: entry.name.clone(),
-                    ..Default::default()
-                });
+                let program = programs.entry(entry.name.to_lowercase()).or_default();
                 program.cpu += cpu;
                 program.io += io;
                 if program.pid == 0 || entry.memory > top_memory(&biggest, &entry.name) {
                     program.pid = entry.pid;
+                    program.created = entry.created;
                     biggest.insert(entry.name.to_lowercase(), entry.memory);
+                    program.system_title = system_parents.get(&entry.parent_pid)
+                        .filter(|(created, (image, _))| *created <= entry.created && image.eq_ignore_ascii_case(&entry.name))
+                        .map(|(_, (_, title))| *title);
+                    program.name = entry.name;
                 }
                 program.memory += entry.memory;
             }
             let warm = elapsed.is_some();
+            self.presentations.retain(|identity, _| times.contains_key(identity));
             self.processes = Some((now, times));
             let mut programs: Vec<_> = programs.into_values().filter(|p| !p.name.is_empty()).collect();
             programs.sort_by(|a, b| b.memory.cmp(&a.memory));
@@ -174,11 +182,15 @@ impl Sampler {
                 programs.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
                 r.by_cpu = programs.into_iter().take(LIST_LEN).filter(|p| p.cpu > 0.).collect();
             }
-            if self.icons.len() > 256 {
-                self.icons.clear();
+            if self.presentations.len() > 256 {
+                self.presentations.clear();
             }
             for program in r.by_memory.iter_mut().chain(r.by_cpu.iter_mut()).chain(r.by_io.iter_mut()) {
-                program.icon = self.icons.entry(program.name.to_lowercase()).or_insert_with(|| program_icon(program.pid)).clone();
+                program.presentation = self.presentations.entry((program.pid, program.created))
+                    .or_insert_with(|| program_presentation(program.pid, program.created)).clone();
+                if program.system_title.is_some() && program.presentation.path.as_deref().is_some_and(|path| !in_system_directory(path)) {
+                    program.system_title = None;
+                }
             }
         }
         if self.volumes.as_ref().is_none_or(|(at, _)| now.duration_since(*at) >= Duration::from_secs(15)) {
@@ -258,27 +270,63 @@ fn top_memory(biggest: &HashMap<String, u64>, name: &str) -> u64 {
     biggest.get(&name.to_lowercase()).copied().unwrap_or(0)
 }
 
-/// 由进程号找到程序文件，取它的图标。系统进程打不开或没有文件时返回空。
-fn program_icon(pid: usize) -> Option<std::sync::Arc<eframe::egui::ColorImage>> {
-    use ::windows::Win32::Foundation::CloseHandle;
-    use ::windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+fn in_system_directory(path: &str) -> bool {
+    use ::windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    static DIRECTORY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let directory = DIRECTORY.get_or_init(|| {
+        let mut buf = [0u16; 512];
+        let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+        (len > 0 && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
+    });
+    std::path::Path::new(path).parent().and_then(|parent| parent.to_str())
+        .is_some_and(|parent| directory.as_ref().is_some_and(|dir| dir.eq_ignore_ascii_case(parent)))
+}
+
+fn system_child(parent: &str) -> Option<(&'static str, &'static str)> {
+    if parent.eq_ignore_ascii_case("winlogon.exe") {
+        Some(("dwm.exe", crate::tr!("桌面窗口管理器", "Desktop Window Manager")))
+    } else if parent.eq_ignore_ascii_case("services.exe") {
+        // 榜单合并所有同名映像，不能用某个服务实例的名称代表整个服务主机。
+        Some(("svchost.exe", crate::tr!("服务主机", "Service Host")))
+    } else {
+        None
+    }
+}
+
+fn program_presentation(pid: usize, created: i64) -> ProcessPresentation {
+    let Some(path) = program_path(pid, created) else { return ProcessPresentation::default(); };
+    ProcessPresentation {
+        description: crate::system::executable_description(&path).map(std::sync::Arc::from),
+        icon: crate::icons::shell_icon(std::path::Path::new(&path)).map(std::sync::Arc::new),
+        path: Some(path.into()),
+    }
+}
+
+fn program_path(pid: usize, created: i64) -> Option<String> {
+    use ::windows::core::{Owned, PWSTR};
+    use ::windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     if pid <= 4 {
         return None;
     }
-    let path = unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32).ok()?;
-        let mut name = [0u16; 1024];
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32).ok()?);
+        let (mut creation_time, mut exit, mut kernel, mut user) = Default::default();
+        GetProcessTimes(*process, &mut creation_time, &mut exit, &mut kernel, &mut user).ok()?;
+        // 核对采样后进程号是否已经被复用。
+        let ticks = (u64::from(creation_time.dwHighDateTime) << 32) | u64::from(creation_time.dwLowDateTime);
+        if ticks as i64 != created {
+            return None;
+        }
+        let mut name = vec![0u16; 32768];
         let mut length = name.len() as u32;
-        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, ::windows::core::PWSTR(name.as_mut_ptr()), &mut length);
-        let _ = CloseHandle(process);
-        result.ok()?;
-        std::path::PathBuf::from(String::from_utf16_lossy(&name[..length as usize]))
-    };
-    crate::icons::shell_icon(&path).map(std::sync::Arc::new)
+        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut length).ok()?;
+        Some(String::from_utf16_lossy(&name[..length as usize]))
+    }
 }
 
 struct ProcessEntry {
     pid: usize,
+    parent_pid: usize,
     created: i64,
     cpu: i64,
     memory: u64,
@@ -337,12 +385,9 @@ fn process_table(buffer: &mut Vec<u64>) -> Option<Vec<ProcessEntry>> {
                 // 名称指针指向同一块缓冲区内部，上面已核对范围。
                 String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(pointer, chars) })
             };
-            let name = match name.len().checked_sub(4) {
-                Some(cut) if name.get(cut..).is_some_and(|ext| ext.eq_ignore_ascii_case(".exe")) => name[..cut].to_string(),
-                _ => name,
-            };
             entries.push(ProcessEntry {
                 pid,
+                parent_pid: read(at, 88, 8)? as usize,
                 created: read(at, 32, 8)? as i64,
                 cpu: read(at, 40, 8)? as i64 + read(at, 48, 8)? as i64,
                 memory: read(at, 8, 8)?,
@@ -958,6 +1003,48 @@ mod tests {
         }
         assert!(logical_processors().is_some_and(|n| n > 0));
     }
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn performance_system_process_names_use_only_the_expected_images() {
+        let (dwm, desktop_title) = system_child("WinLogon.EXE").unwrap();
+        let (service_host, service_title) = system_child("SERVICES.exe").unwrap();
+        assert_eq!((dwm, desktop_title), ("dwm.exe", crate::tr!("桌面窗口管理器", "Desktop Window Manager")));
+        assert_eq!((service_host, service_title), ("svchost.exe", crate::tr!("服务主机", "Service Host")));
+        assert!(system_child("explorer.exe").is_none());
+        let system = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32");
+        assert!(in_system_directory(system.join("dwm.exe").to_str().unwrap()));
+        assert!(!in_system_directory(r"C:\Other\System32\svchost.exe"));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn performance_program_name_uses_windows_file_description() {
+        use std::{os::windows::process::CommandExt, process::{Command, Stdio}};
+        use ::windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let executable = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32/cmd.exe");
+        let description = crate::system::executable_description(executable.to_str().unwrap()).unwrap();
+        let mut child = Command::new(&executable)
+            .args(["/d", "/q", "/c", "set /p DAOZAI_PERFORMANCE_TEST_INPUT="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn().unwrap();
+
+        let entry = process_table(&mut Vec::new()).unwrap().into_iter()
+            .find(|entry| entry.pid == child.id() as usize).unwrap();
+        let presentation = program_presentation(entry.pid, entry.created);
+        let reused = program_presentation(entry.pid, entry.created + 1);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+
+        let mut row = Process { name: entry.name, presentation, ..Default::default() };
+        assert!(row.executable_name().eq_ignore_ascii_case("cmd.exe"));
+        assert_eq!(row.display_name(), description);
+        row.presentation = reused;
+        assert!(row.display_name().eq_ignore_ascii_case("cmd"));
+        assert!(row.presentation.path.is_none());
+    }
+
     #[test]
     fn detail_sampling_lists_programs_and_volumes() {
         let mut sampler = Sampler::default();

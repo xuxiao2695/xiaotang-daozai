@@ -10,6 +10,9 @@ use windows::Win32::{
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE},
 };
 
+pub(crate) const NATIVE_CPU_AVAILABLE: bool =
+    cfg!(daozai_bundled_cpu_probe) || option_env!("DAOZAI_TEST_BUILD").is_some();
+
 #[repr(C)]
 struct Sample {
     sequence: u32,
@@ -20,11 +23,12 @@ struct Sample {
 }
 
 impl Sample {
+    fn active(&self, now: u64) -> bool {
+        self.version == 1 && self.tick != 0 && now.checked_sub(self.tick).is_some_and(|age| age <= 4_000)
+    }
+
     fn values(&self, now: u64) -> (Option<f32>, Option<f32>) {
-        if self.version != 1
-            || self.tick == 0
-            || now.checked_sub(self.tick).is_none_or(|age| age > 4_000)
-        {
+        if !self.active(now) {
             return (None, None);
         }
         let temperature = (self.celsius > 0. && self.celsius <= 150.).then_some(self.celsius);
@@ -33,7 +37,7 @@ impl Sample {
 }
 
 pub(super) fn read() -> (Option<f32>, Option<f32>, bool) {
-    if option_env!("DAOZAI_TEST_BUILD").is_none() {
+    if !NATIVE_CPU_AVAILABLE {
         return (None, None, false);
     }
     let name: Vec<_> = format!(r"Local\Daozai.CpuSensor.{}", std::process::id())
@@ -60,26 +64,68 @@ pub(super) fn read() -> (Option<f32>, Option<f32>, bool) {
         if before == after && before == values.sequence && before & 1 == 0 {
             let now = GetTickCount64();
             let (temperature, watts) = values.values(now);
-            let active = values.version == 1 && values.tick != 0
-                && now.checked_sub(values.tick).is_some_and(|age| age <= 4_000);
-            (temperature, watts, active)
+            (temperature, watts, values.active(now))
         } else {
             (None, None, false)
         }
     }
 }
 
-pub(crate) fn start_cpu_probe() -> bool {
-    if option_env!("DAOZAI_TEST_BUILD").is_none() {
-        return false;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
+#[cfg(any(daozai_bundled_cpu_probe, test))]
+fn prepare_bundled_probe(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::{fs, io::Read, os::windows::fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let open_verified = || {
+        let file = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(path)?;
+        let mut actual = Vec::new();
+        (&file).take(bytes.len() as u64 + 1).read_to_end(&mut actual)?;
+        if actual != bytes {
+            return Err(std::io::Error::other("CPU 采集器校验失败"));
+        }
+        Ok(file)
     };
-    let path = exe.with_file_name("cpu-temperature-probe").join("CpuTemperatureProbe.exe");
-    if !path.is_file() {
-        return false;
+    if let Ok(verified) = open_verified() {
+        return Ok(verified);
     }
+    fs::create_dir_all(path.parent().unwrap())?;
+    crate::model::atomic_write(path, bytes)?;
+    open_verified()
+}
+
+fn pawnio_installed() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let mut size = std::mem::size_of::<u32>() as u32;
+    unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, w!("SYSTEM\\CurrentControlSet\\Services\\PawnIO"),
+            w!("Type"), RRF_RT_REG_DWORD, None, None, Some(&mut size)).is_ok()
+    }
+}
+
+pub(crate) fn start_cpu_probe() -> Result<(), &'static str> {
+    let failed = crate::tr!("无法启动 CPU 采集器", "Could not start the CPU sensor reader");
+    if !NATIVE_CPU_AVAILABLE {
+        return Err(failed);
+    }
+    // 模块重新开启后，首帧读数可能还没回到界面。
+    if read().2 {
+        return Ok(());
+    }
+    if !pawnio_installed() {
+        return Err(crate::tr!("请先安装 PawnIO 驱动", "Install the PawnIO driver first"));
+    }
+    #[cfg(daozai_bundled_cpu_probe)]
+    let (path, _verified) = {
+        const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/CpuTemperatureProbe.exe"));
+        let path = crate::model::config_dir().join("cpu-temperature-probe")
+            .join(concat!("CpuTemperatureProbe-", env!("CARGO_PKG_VERSION"), ".exe"));
+        // 保持只共享读取的句柄，防止已校验的文件在启动前被覆盖。
+        let verified = prepare_bundled_probe(&path, BYTES).map_err(|_| failed)?;
+        (path, verified)
+    };
+    #[cfg(not(daozai_bundled_cpu_probe))]
+    let path = std::env::current_exe().map_err(|_| failed)?
+        .with_file_name("cpu-temperature-probe").join("CpuTemperatureProbe.exe");
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let args: Vec<_> = format!("--serve {}", std::process::id())
         .encode_utf16()
@@ -95,7 +141,17 @@ pub(crate) fn start_cpu_probe() -> bool {
             SW_HIDE,
         )
     };
-    result.0 as isize > 32
+    if result.0 as isize > 32 { Ok(()) } else { Err(failed) }
+}
+
+pub(in crate::performance) fn pause_probe() -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Threading::CreateEventW;
+    let name = windows::core::HSTRING::from(format!(r"Local\Daozai.SensorPaused.{}", std::process::id()));
+    unsafe {
+        let handle = CreateEventW(None, true, true, &name).ok()?;
+        Some(OwnedHandle::from_raw_handle(handle.0))
+    }
 }
 
 #[derive(Default)]
@@ -176,6 +232,22 @@ mod tests {
     use super::{GpuSample, Sample};
 
     #[test]
+    fn bundled_cpu_probe_is_available_with_only_the_main_exe_and_repairs_invalid_cache() {
+        let root = std::env::temp_dir().join(format!("daozai-cpu-probe-{}", std::process::id()));
+        let path = root.join("probe.exe");
+        let payload = b"verified helper";
+        let prepared = super::prepare_bundled_probe(&path, payload).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        assert!(std::fs::write(&path, b"invalid").is_err());
+        drop(prepared);
+        std::fs::write(&path, b"invalid").unwrap();
+        drop(super::prepare_bundled_probe(&path, payload).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn resident_gpu_power_requires_recent_matching_device_and_known_scope() {
         use crate::performance::GpuPowerKind::{Board, Package};
         let frame = GpuSample { sequence: 2, version: 1, tick: 100,
@@ -203,7 +275,12 @@ mod tests {
         assert_eq!(sample.values(9_999), (None, None));
         sample.celsius = f32::NAN;
         assert_eq!(sample.values(10_020), (None, Some(24.)));
+        sample.watts = f32::NAN;
+        assert_eq!(sample.values(10_020), (None, None));
+        assert!(sample.active(10_020));
+        assert!(!sample.active(14_001));
         sample.version = 2;
+        assert!(!sample.active(10_020));
         assert_eq!(sample.values(10_020), (None, None));
     }
 }

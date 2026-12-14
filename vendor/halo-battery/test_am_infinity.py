@@ -16,7 +16,10 @@ class AmInfinityTests(unittest.TestCase):
         hid = Mock()
         device = hid.device.return_value
         device.send_feature_report.side_effect = len
-        device.get_feature_report.return_value = reply
+        if isinstance(reply, list):
+            device.get_feature_report.side_effect = reply
+        else:
+            device.get_feature_report.return_value = reply
         with patch.object(am_infinity, "hid", hid), \
                 patch.object(am_infinity.hidlist, "enumerate", return_value=[control]), \
                 patch.object(am_infinity.time, "sleep"):
@@ -40,6 +43,36 @@ class AmInfinityTests(unittest.TestCase):
             with self.subTest(reply=reply[:4], length=len(reply)):
                 _, readings = self.poll("AM INFINITY 8K MOUSE", reply)
                 self.assertEqual(readings, [])
+
+    def test_infinity_reads_the_mouse_when_dongle_status_has_no_charge(self):
+        # aminf-cli 100-dongle 实机的 F7 状态和 D6 电量载荷，加 Windows 报告头。
+        route_ready = bytes.fromhex("00 00 00 64 01 00 01 02 00 00 01 24") + bytes(53)
+        reply_ready = bytes([0, 0xD6]) + bytes(63)
+        battery = bytes.fromhex("00 d6 00 01 64 00 00 00 29") + bytes(56)
+        device, readings = self.poll("AM INFINITY 8K MOUSE", [bytes(65), route_ready, reply_ready, battery])
+        requests = [tuple(call.args[0][:9]) for call in device.send_feature_report.call_args_list]
+        self.assertEqual([request[1] for request in requests], [0xF7, 0xF6, 0xF7, 0xFE, 0xD6, 0xF7, 0xFC])
+        self.assertEqual(requests[1][2], 5)
+        self.assertEqual(requests[3][2], 64)
+        self.assertEqual(requests[4][8], 0x29)
+        self.assertEqual([item.level for item in readings], [100])
+
+    def test_infinity_ignores_a_stale_percentage_when_mouse_is_offline(self):
+        offline = bytes([0, 0, 0, 88, 0, 1, 0, 2]) + bytes(57)
+        device, readings = self.poll("AM INFINITY 8K MOUSE", offline)
+        self.assertEqual(readings, [])
+        device.send_feature_report.assert_called_once()
+
+    def test_infinity_releases_the_relay_without_a_valid_mouse_reply(self):
+        route_ready = bytes([0, 0, 0, 0, 0, 0, 1, 2]) + bytes(57)
+        reply_ready = bytes([0, 0xD6]) + bytes(63)
+        for reply in (bytes([0, 0xD6, 0, 0, 70]), bytes([0, 0xD6, 0, 1, 101]), bytes([0, 0xD3, 0, 1, 70])):
+            with self.subTest(reply=reply):
+                device, readings = self.poll("AM INFINITY 8K MOUSE", [
+                    bytes(65), route_ready, reply_ready, reply.ljust(65, b"\0"),
+                ])
+                self.assertEqual(readings, [])
+                self.assertEqual(bytes(device.send_feature_report.call_args.args[0][:3]), b"\0\xf6\0")
 
     def test_shared_receiver_keeps_ajazz_report(self):
         device, readings = self.poll("AJAZZ AJ159 APEX", bytes([5, 0, 0, 80]) + bytes(61))

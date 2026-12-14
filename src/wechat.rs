@@ -8,7 +8,7 @@ use windows::{core::{w, PCWSTR}, Win32::{
 
 use crate::messenger::{OpenError,Unread};
 use crate::messenger::windows::*;
-use crate::model::WechatWakeShortcut;
+use crate::model::KeyCombination;
 
 pub(crate) const ADAPTER:NativeAdapter=NativeAdapter{
     paths:installed_paths,main_frame:wechat_main_frame,accounts:None,ready:|_|true,strict_window:false,
@@ -46,7 +46,7 @@ unsafe fn hidden_notified_main(unread:Unread,paths:&[String])->Option<HWND>{
     wechat_main_frame(&class_name(window),GetWindowLongW(window,GWL_STYLE) as u32,GetWindowLongW(window,GWL_EXSTYLE) as u32).then_some(window)
 }
 
-pub(crate) fn open_wechat(unread:Unread,paths:&[String],allow_tray:bool,shortcut:Option<WechatWakeShortcut>)->Result<(),OpenError>{
+pub(crate) fn open_wechat(unread:Unread,paths:&[String],allow_tray:bool,shortcut:Option<KeyCombination>)->Result<(),OpenError>{
     unsafe{
         if let Some(target)=visible_wechat_window(unread,paths,shortcut.is_some()){
             wake_step(format!("切前台 {}",describe_window(target)));
@@ -78,7 +78,7 @@ fn single_shortcut_account(unread:Unread,hosts:&[(u32,HWND)])->bool{
         && matches!(hosts,[(pid,_)] if *pid==unread.pid)
 }
 
-unsafe fn send_wechat_shortcut(unread:Unread,paths:&[String],shortcut:WechatWakeShortcut)->bool{
+unsafe fn send_wechat_shortcut(unread:Unread,paths:&[String],shortcut:KeyCombination)->bool{
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     if !single_shortcut_account(unread,&tray_hosts(paths)) || visible_wechat_window(unread,paths,true).is_some(){
         wake_step("未发送快捷键：无法确认唯一的隐藏微信账号");return false;
@@ -99,9 +99,9 @@ unsafe fn send_wechat_shortcut(unread:Unread,paths:&[String],shortcut:WechatWake
     sent>=presses
 }
 
-fn shortcut_inputs(shortcut:WechatWakeShortcut)->Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>{
+fn shortcut_inputs(shortcut:KeyCombination)->Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>{
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    let modifiers=[(WechatWakeShortcut::CTRL,VK_CONTROL),(WechatWakeShortcut::ALT,VK_MENU),(WechatWakeShortcut::SHIFT,VK_SHIFT)];
+    let modifiers=[(KeyCombination::CTRL,VK_CONTROL),(KeyCombination::ALT,VK_MENU),(KeyCombination::SHIFT,VK_SHIFT)];
     let keys:Vec<_>=modifiers.into_iter().filter_map(|(mask,key)|(shortcut.modifiers&mask!=0).then_some(key))
         .chain(std::iter::once(VIRTUAL_KEY(shortcut.key))).collect();
     let keyboard=|key,flags|INPUT{r#type:INPUT_KEYBOARD,Anonymous:INPUT_0{ki:KEYBDINPUT{wVk:key,dwFlags:flags,..Default::default()}}};
@@ -898,7 +898,7 @@ mod tests {
         let target = Unread { source: Messenger::Wechat, pid, window: 0 };
         assert!(unsafe { visible_wechat_window(target, &paths, true) }.is_none(),
             "WeChat main window is visible; no input sent");
-        let combo = WechatWakeShortcut::parse("Alt+Space").expect("Alt+Space must parse");
+        let combo = KeyCombination::parse("Alt+Space").expect("Alt+Space must parse");
         take_wake_steps();
         let result = open_wechat(target, &paths, false, Some(combo));
         let steps = take_wake_steps();
@@ -913,7 +913,7 @@ mod tests {
     #[test]
     fn wechat_shortcut_space_emits_the_windows_virtual_key() {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        let chord = WechatWakeShortcut::parse("Alt+Space").unwrap();
+        let chord = KeyCombination::parse("Alt+Space").unwrap();
         let events = shortcut_inputs(chord);
         let values: Vec<_> = events.iter().map(|event| unsafe {
             let input = event.Anonymous.ki;
@@ -929,7 +929,7 @@ mod tests {
     fn wechat_shortcut_presses_the_combination_and_releases_it_in_reverse(){
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let key=VIRTUAL_KEY(u16::from(b'W'));
-        let events=shortcut_inputs(WechatWakeShortcut{modifiers:WechatWakeShortcut::CTRL|WechatWakeShortcut::ALT,key:key.0});
+        let events=shortcut_inputs(KeyCombination{modifiers:KeyCombination::CTRL|KeyCombination::ALT,key:key.0});
         let events:Vec<_>=events.iter().map(|event|unsafe{(event.Anonymous.ki.wVk,event.Anonymous.ki.dwFlags)}).collect();
         let down=KEYBD_EVENT_FLAGS(0);
         let up=KEYEVENTF_KEYUP;

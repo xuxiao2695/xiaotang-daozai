@@ -18,6 +18,48 @@ REQUEST = bytes.fromhex("13 4A 01") + bytes(16) + b"\x5e"
 
 
 class MchoseKeyboardTests(unittest.TestCase):
+    def test_k99_input_requests_a_sample_and_keeps_its_type_when_idle(self):
+        receiver = Receiver(0x3837, 0x3033, r"USB\VID_3837&PID_3033\RADIO")
+        windows = Mock()
+        windows.paths_by_receiver.return_value = {receiver.identity: ("control", "keys")}
+        windows.parent_for.return_value = receiver.identity
+        windows.metadata.side_effect = lambda path, _: {
+            "path": path.encode(), "vendor_id": receiver.vid, "product_id": receiver.pid,
+            "product_string": "MCHOSE K99 V3 2.4G",
+            "usage_page": 1, "usage": 0 if path == "control" else 6,
+        }
+        gate = Gateway(FakeTransport(), windows)
+        gate.update([receiver])
+        engine = Engine.__new__(Engine)
+        engine.gate, engine.observed = gate, {}
+        provider = mchose_k99.MchoseK99Provider
+        scoped = ScopedProvider(provider, gate)
+        scoped.wake = Mock()
+        with patch.object(mchose_k99.hidlist, "enumerate", gate.enumerate), \
+                patch.object(mchose_k99.KeyboardActivity, "start", return_value=True), \
+                patch.object(provider, "_read", return_value=(57, True, 185)) as read:
+            self.assertTrue(getattr(provider, "poll_on_activity", False))
+            idle, = scoped.poll()
+            identity, = engine.project([idle], {idle.key})
+            self.assertEqual((identity["name"], identity["kind"], identity["level"], identity["fresh"]),
+                             ("MCHOSE K99 V3", "keyboard", None, True))
+            read.assert_not_called()
+
+            activity = scoped.instances[receiver.identity][1].activity
+            activity.observe(1, b"other-keyboard")
+            scoped.wake.assert_not_called()
+            activity.observe(1, b"keys")
+            scoped.wake.assert_called_once_with()
+            sampled, = scoped.poll()
+            reading, = engine.project([sampled], {sampled.key})
+            read.assert_called_once_with(b"control")
+            self.assertEqual((reading["level"], reading["charging"], reading["fresh"]), (57, True, True))
+
+            activity.last = None
+            cached, = scoped.poll()
+            self.assertEqual(cached.level, 57)
+            read.assert_called_once()
+
     def test_shared_glw_receiver_names_an_idle_keyboard_from_its_own_descriptor(self):
         for product, expected in (("MCHOSE G75 V2 2.4G", "迈从 G75 V2"), ("MCHOSE K99 V3 2.4G", "MCHOSE K99 V3"),
                                   ("2.4G Receiver", "迈从 2.4G 键盘")):

@@ -541,7 +541,7 @@ impl Record {
                 && (self.source_kind().is_none() || self.source_grant().is_some()),
             "status" => {
                 !self.status_page_disabled
-                    && (!package.manifest.requires_read_source() || self.source_grant().is_some())
+                    && (!package.manifest.requires_ready_source() || self.source_grant().is_some())
             }
             _ => false,
         }

@@ -83,7 +83,7 @@ fn theme_blue(c: [f32; 3]) -> Option<bool> {
     }
 }
 
-fn light_paper(p: &Palette) -> bool {
+pub(crate) fn light_paper(p: &Palette) -> bool {
     luma([p.paper[0] as f32 / 255.0, p.paper[1] as f32 / 255.0, p.paper[2] as f32 / 255.0]) > 0.5
 }
 

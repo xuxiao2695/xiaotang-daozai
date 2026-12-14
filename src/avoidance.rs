@@ -6,8 +6,58 @@ use std::sync::mpsc::{self,Receiver};
 #[derive(Clone,Debug)]
 pub(crate) struct Candidate {pub path:String,pub name:String,pub title:String,pub browser:bool}
 
-pub(crate) fn same_app(a:&str,b:&str)->bool {a.replace('/',"\\").to_lowercase()==b.replace('/',"\\").to_lowercase()}
+fn jianying_install_root(path: &str) -> Option<&str> {
+    let (dir, exe) = path.rsplit_once(['\\', '/'])?;
+    if !exe.eq_ignore_ascii_case("JianyingPro.exe") { return None; }
+
+    // 剪映主程序在版本目录内，升级后旧版本的文件可能已不存在。
+    if let Some((root, folder)) = dir.rsplit_once(['\\', '/']) {
+        let mut parts = folder.split('.');
+        if matches!(parts.clone().count(), 3 | 4)
+            && parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Some(root);
+        }
+    }
+    Some(dir)
+}
+
+pub(crate) fn same_app(a: &str, b: &str) -> bool {
+    let (a, b) = match (jianying_install_root(a), jianying_install_root(b)) {
+        (Some(root_a), Some(root_b)) => (root_a, root_b),
+        _ => (a, b),
+    };
+    a.replace('/', "\\").to_lowercase() == b.replace('/', "\\").to_lowercase()
+}
 pub(crate) fn contains_app(apps:&[(String,String)],path:&str)->bool {apps.iter().any(|(p,_)|same_app(p,path))}
+
+fn stored_app_path(path: &str) -> String {
+    if let Some(root) = jianying_install_root(path) {
+        // 安装目录的启动程序可提供跨版本保留的图标。
+        let launcher = format!("{root}{}JianyingPro.exe", std::path::MAIN_SEPARATOR);
+        if std::path::Path::new(&launcher).is_file() { return launcher; }
+    }
+    path.to_owned()
+}
+
+pub(crate) fn merge_saved_apps(apps: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut merged: Vec<(String, String)> = Vec::with_capacity(apps.len());
+    for (path, name) in apps {
+        if jianying_install_root(&path).is_none() {
+            merged.push((path, name));
+            continue;
+        }
+        let path = stored_app_path(&path);
+        if let Some(entry) = merged.iter_mut().find(|(previous, _)| same_app(previous, &path)) {
+            if !std::path::Path::new(&entry.0).is_file() && std::path::Path::new(&path).is_file() {
+                *entry = (path, name);
+            }
+        } else {
+            merged.push((path, name));
+        }
+    }
+    merged
+}
 
 #[derive(Default)]
 pub(crate) struct Picker {
@@ -146,7 +196,7 @@ impl Picker {
                     ui.horizontal(|ui|{
                         if ui.add_sized([88.0,28.0],egui::Button::new(crate::tr!("确定添加", "Confirm"))).clicked(){
                             for app in &entries {
-                                if Self::reason(app,settings).is_none(){settings.avoid_apps.push((app.path.clone(),app.name.clone()));}
+                                if Self::reason(app,settings).is_none(){settings.avoid_apps.push((stored_app_path(&app.path),app.name.clone()));}
                             }
                             self.confirm_all=false;close=true;
                         }
@@ -157,7 +207,7 @@ impl Picker {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 let selected=self.entries.iter().find(|a|self.selected.as_ref().is_some_and(|p|same_app(p,&a.path)) && Self::reason(a,settings).is_none());
                 if ui.add_enabled(selected.is_some(),egui::Button::new(crate::tr!("添加", "Add")).min_size(egui::vec2(72.0,30.0))).clicked(){
-                    let app=selected.unwrap();settings.avoid_apps.push((app.path.clone(),app.name.clone()));close=true;
+                    let app=selected.unwrap();settings.avoid_apps.push((stored_app_path(&app.path),app.name.clone()));close=true;
                 }
                 let addable=entries.iter().filter(|app|Self::reason(app,settings).is_none()).count();
                 let can_add_all=self.rx.is_none() && self.error.is_empty() && addable>0;
@@ -180,6 +230,16 @@ mod tests {
         let apps=vec![(r"D:\Apps\Editor.exe".into(),"编辑器".into())];
         assert!(contains_app(&apps,"d:/apps/EDITOR.exe"));
         assert!(!contains_app(&apps,r"C:\Other\Editor.exe"));
+    }
+    #[test]
+    fn jianying_matches_after_its_version_directory_changes() {
+        let apps=vec![(r"D:\JianyingPro\11.7.0.14652\JianyingPro.exe".into(),"剪映".into())];
+        assert!(contains_app(&apps,"d:/jianyingpro/11.9.3.14945/JIANYINGPRO.EXE"));
+        assert!(contains_app(&apps,r"D:\JianyingPro\JianyingPro.exe"));
+        assert!(!contains_app(&apps,r"C:\JianyingPro\11.9.3.14945\JianyingPro.exe"));
+        assert!(!contains_app(&apps,r"D:\JianyingPro\portable\JianyingPro.exe"));
+        let other=vec![(r"D:\Editor\1.2.3.4\Editor.exe".into(),"编辑器".into())];
+        assert!(!contains_app(&other,r"D:\Editor\1.2.3.5\Editor.exe"));
     }
     #[test]
     fn picker_disables_duplicates_and_browser_rules_only_when_enabled() {

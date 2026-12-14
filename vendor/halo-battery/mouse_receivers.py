@@ -1,6 +1,6 @@
 """无线鼠标接收器的 HID 电量查询。"""
 
-from time import sleep
+from time import monotonic, sleep
 
 import hid
 
@@ -45,10 +45,10 @@ def _read_compx(device, caps):
     return None
 
 
-def _poll_mouse(vid, pid, matches_channel, source, label, read):
+def _poll_mouse(vid, pid, matches_channel, source, label, read, *, interface=1):
     # 现有 Gateway 负责核对 USB 物理父实例。这里只接受实测的接口和用途。
     paths = [row["path"] for row in hid.enumerate(vid, pid)
-             if (row["vendor_id"], row["product_id"], row["interface_number"]) == (vid, pid, 1)
+             if (row["vendor_id"], row["product_id"], row["interface_number"]) == (vid, pid, interface)
              and matches_channel(row)]
     if len(paths) != 1:
         return []
@@ -68,6 +68,37 @@ def _poll_mouse(vid, pid, matches_channel, source, label, read):
     level, charging = reading
     return [DeviceStatus(source, label, level, bool(charging), source=source, kind="mouse",
                          charging_known=charging is not None)]
+
+
+class AlienwareAw610mProvider(Provider):
+    name = "alienware_aw610m"
+
+    @staticmethod
+    def _read(device, caps):
+        if (caps["input"], caps["output"], caps["feature"]) != (65, 65, 0):
+            return None
+        # https://github.com/ferloom/Wireless-Device-Battery-Monitor/issues/1069
+        query = b"\x00\xc0\x0a" + bytes(62)
+        for _ in range(3):
+            if device.write(query) != len(query):
+                return None
+            deadline = monotonic() + 0.3
+            while (remaining := deadline - monotonic()) > 0:
+                frame = bytes(device.read(65, max(1, int(remaining * 1000)))).removeprefix(b"\x00")
+                if not frame:
+                    break
+                # 短回包表示读数正在准备，继续等本次查询的完整回包。
+                if (len(frame) >= 11 and frame[:6] == b"\xc0\x0a\x04\x00\x01\x46"
+                        and frame[6] in (0, 1) and frame[7] == 0 and frame[9] == 2
+                        and 1 <= frame[10] <= 100):
+                    return frame[10], frame[6] == 1
+        return None
+
+    def poll(self):
+        return _poll_mouse(
+            0x0461, 0x4EC0, lambda row: (row["usage_page"], row["usage"]) == (0xFF00, 1),
+            self.name, "Alienware AW610M", self._read, interface=2,
+        )
 
 
 class RapooVt9AirProvider(Provider):

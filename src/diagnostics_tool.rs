@@ -167,9 +167,8 @@ mod archive {
     }
 
     fn settings(text: &str) -> (Vec<&str>, Vec<&str>) {
-        use crate::app::BLUETOOTH_PAGE;
         use crate::model::{Dock, IslandShape, Skin};
-        const PAGE_COUNT: usize = BLUETOOTH_PAGE + 1;
+        const PAGE_COUNT: usize = crate::app::PAGE_NAMES.len();
         let mut display = Vec::new();
         let mut features = Vec::new();
         for line in text.lines() {
@@ -346,7 +345,7 @@ mod archive {
             fs::write(diag.join("updates.log"), "更新准备失败").unwrap();
             fs::write(diag.join("music-gaps.log"), "missing album").unwrap();
             fs::write(diag.join("credentials.json"), "synthetic-oauth-token").unwrap();
-            fs::write(root.join("settings.txt"), "dock=left\nlyrics_enabled=1\nnotifications=some-secret\nemail=private@example.test\nvisible_pages=11111111101\npage_order=10,0,1,2,3,4,5,6,7,8,9\npage_order=11\nvisible_pages=111111111111").unwrap();
+            fs::write(root.join("settings.txt"), "dock=left\nlyrics_enabled=1\nnotifications=some-secret\nemail=private@example.test\nvisible_pages=111111111011\npage_order=10,0,1,2,3,4,5,6,7,8,9,11\npage_order=12\nvisible_pages=1111111111111").unwrap();
 
             let mut snapshot = Map::from_iter([("Path".into(), json!(raw_path))]);
             environment::record_media_query(
@@ -389,8 +388,8 @@ mod archive {
                     environment["FeatureSettings"],
                     json!([
                         "lyrics_enabled=1",
-                        "visible_pages=11111111101",
-                        "page_order=10,0,1,2,3,4,5,6,7,8,9"
+                        "visible_pages=111111111011",
+                        "page_order=10,0,1,2,3,4,5,6,7,8,9,11"
                     ])
                 );
                 assert!(environment["MissingLogs"]
